@@ -629,6 +629,17 @@ IDX_LIST = [
 ]
 QT_BASE = "https://qt.gtimg.cn/q="
 IFZQ_BASE = "https://web.ifzq.gtimg.cn/appstock/app/"
+# 分钟级 K线 (web. 前缀域名对 mkline 301 重定向, 直用裸域)
+MK_BASE = "https://ifzq.gtimg.cn/appstock/app/kline/mkline?param="
+# 详情周期表: (view, chip 标签, 数据 tag); view 同时是 mkline 的周期参数
+FIN_VIEWS = [("min", "分时", "minute"), ("5m", "5分", "mk5"),
+             ("15m", "15分", "mk15"), ("30m", "30分", "mk30"),
+             ("60m", "60分", "mk60"), ("day", "日K", "day"),
+             ("week", "周K", "week"), ("month", "月K", "month")]
+FIN_VIEW_LBL = {v[0]: v[1] for v in FIN_VIEWS}
+FIN_VIEW_TAG = {v[0]: v[2] for v in FIN_VIEWS}
+# 分钟级 view → mkline 周期参数/响应 key (API 用 m5/m15/m30/m60)
+FIN_MKEY = {"5m": "m5", "15m": "m15", "30m": "m30", "60m": "m60"}
 HF_CODES = ["hf_XAU", "hf_XAG", "hf_AHD", "hf_CAD",
             "hf_NID", "hf_SND", "hf_CL"]
 CMD_LIST = [("比特币", None), ("伦敦金", "hf_XAU"), ("伦敦银", "hf_XAG"),
@@ -725,6 +736,40 @@ def parse_day(j, code):
         return []
 
 
+def parse_kline(j, code, keys):
+    """K线统一解析 (mkline m1..m60 / fqkline day/week/month) →
+    [(open, high, low, close, vol, dt), ...]; 行格式 [dt, open, close,
+    high, low, vol, ...] (close 在高低前, 腾讯惯例), 无量行兜底 vol=0."""
+    try:
+        node = j["data"][code]
+        arr = None
+        for k in keys:
+            arr = node.get(k)
+            if arr:
+                break
+        out = []
+        for r in arr or []:
+            if not (isinstance(r, list) and len(r) >= 5):
+                continue
+            try:
+                vol = float(r[5]) if len(r) >= 6 and r[5] else 0.0
+                out.append((float(r[1]), float(r[3]), float(r[4]),
+                            float(r[2]), vol, str(r[0])))
+            except ValueError:
+                pass
+        return out
+    except (KeyError, TypeError, AttributeError):
+        return []
+
+
+def kline_keys(view):
+    """周期 view → 响应里找 K线数组的候选 key (qfq 前缀优先; 分钟级用 m5 等)."""
+    return {"min": (), "day": ("qfqday", "day"),
+            "week": ("qfqweek", "week"),
+            "month": ("qfqmonth", "month")}.get(view,
+                                                (FIN_MKEY.get(view, view),))
+
+
 # ── 电池 (bq27220 电量计, 30s 缓存) ─────────────────────────────────────────
 _BATT_DIR = "/sys/class/power_supply/bq27220-0"
 _batt_cache = (0.0, (None, ""))
@@ -789,6 +834,9 @@ MU_LAST_CACHE = os.path.join(STATE_DIR, "mu_last.json")  # 上次播放会话 (�
 MU_OUT_CACHE = os.path.join(STATE_DIR, "mu_out.json")   # 音乐输出 (按设备 id)
 TV_LAST_CACHE = os.path.join(STATE_DIR, "tv_last.json")  # 电视上次分组/光标
 TV_FAV_CACHE = os.path.join(STATE_DIR, "tv_fav.json")    # 电视收藏 (频道名表)
+# 云端频道表 (王小二聚合合并版, noteserver 静态直出 /opt/tv; 内置表兜底)
+TV_CLOUD_URL = "https://notes.apisz.top/tv/wangxiaoer.json"
+TV_CLOUD_CACHE = os.path.join(STATE_DIR, "tv_cloud.json")  # 云表磁盘缓存
 IDEAS_FILE = os.path.join(STATE_DIR, "ideas.json")        # 想法 (本地存储)
 SCHED_CACHE = os.path.join(STATE_DIR, "sched.json")      # 日程卡缓存 (提醒/行程)
 SCHED_OUT = os.path.join(STATE_DIR, "sched_out.json")    # 日程待同步操作队列 (本地优先)
@@ -1710,6 +1758,8 @@ class App:
             if j is not None:
                 self.data[tag] = j
         self.data["hitokoto"] = daily_sentence()
+        # 电视云端频道表缓存 (开机秒显, 后台按 TTL 再刷)
+        self.data["tvcloud"] = netmod.load_json_file(TV_CLOUD_CACHE, None)
 
     # ── 网络结果 ──
     def on_net(self, kind, a, b):
@@ -1980,6 +2030,21 @@ class App:
                     self.osd = (("日程获取失败 HTTP %s" % st) if st
                                 else "日程获取失败",
                                 time.monotonic() + 2.5)
+            elif a == "tvcloud":              # 电视云端频道表: 校验+落缓存
+                if isinstance(b, dict) and b.get("ok") == 1 \
+                        and b.get("groups") and b.get("channels"):
+                    try:
+                        netmod.save_json_file(TV_CLOUD_CACHE, b)
+                    except Exception:
+                        pass
+                    tabs = self.tv_tabs()     # 分组变多/表变短 → 钳制光标
+                    if self.tv_grp >= len(tabs):
+                        self.tv_grp = 0
+                    self.tv_sel = min(self.tv_sel,
+                                      max(0, len(self.tv_list()) - 1))
+                    self.tv_sels[self.tv_grp] = self.tv_sel
+                else:
+                    self.data.pop("tvcloud", None)   # 坏数据不入表
         elif kind == "error":                 # worker 里 fn 抛异常 (None) —
             if a.startswith("mail_list"):     # 以前静默吞, 失败根本不可见
                 self.mail_err = "网络异常 · 稍后刷新"
@@ -2083,10 +2148,30 @@ class App:
                 self.net.pub(GATE_URL, "gate", 30)
                 if self.fdetail:
                     code = self.fdetail["code"]
-                    self.net.pub(IFZQ_BASE + "minute/query?code=" + code,
-                                 "minute", 60)
-                    self.net.pub(IFZQ_BASE + "fqkline/get?param=" + code +
-                                 ",day,,,250,qfq", "day", 60)
+                    v = self.fdetail["view"]
+                    if v == "min":            # 分时折线
+                        self.net.pub(IFZQ_BASE + "minute/query?code=" + code,
+                                     "minute", 30)
+                    elif v in FIN_MKEY:       # 分钟 K线 (参数/响应 key 都用 m5 等)
+                        self.net.pub(MK_BASE + code + "," + FIN_MKEY[v] +
+                                     ",,320", FIN_VIEW_TAG[v], 30)
+                    elif v == "day":          # 日/周/月 K (fqkline qfq)
+                        self.net.pub(IFZQ_BASE + "fqkline/get?param=" + code +
+                                     ",day,,,250,qfq", "day", 30)
+                    elif v == "week":
+                        self.net.pub(IFZQ_BASE + "fqkline/get?param=" + code +
+                                     ",week,,,80,qfq", "week", 30)
+                    elif v == "month":
+                        self.net.pub(IFZQ_BASE + "fqkline/get?param=" + code +
+                                     ",month,,,60,qfq", "month", 30)
+                elif self.fin_view == 0 and not self.fin_input:
+                    # 自选卡片实时行情线: 可见卡片逐股分时 (TTL 60 = 分时数据
+                    # 自身分钟级粒度; 只拉当前屏 6 张, 翻页/重排即时补拉)
+                    for it in self.fin_items()[
+                            self.fscroll:self.fscroll + 6]:
+                        c = qt_code(it["code"])
+                        self.net.pub(IFZQ_BASE + "minute/query?code=" + c,
+                                     "sp:" + c, 60)
             if self.page == 4:
                 self.net.job("news", news_rss.news_fetch_all, 600)
                 self.kv_pull("news_feeds")    # 源表云端拉取兜底 (TTL 节流)
@@ -2124,6 +2209,7 @@ class App:
             self.poll_mail()                  # TTL 层去重, 各层只拉当层数据
         elif t == "tv":
             self.tv_watchdog()                # 起播超时/断流/退出分类
+            self.net.pub(TV_CLOUD_URL, "tvcloud", 3600)   # 云端频道表
 
     # ── 想法列表 (文字+语音按时间倒序合并) ──
     def idea_items(self):
@@ -2182,6 +2268,32 @@ class App:
 
     def open_detail(self, code, name, view="min"):
         self.fdetail = {"code": code, "name": name, "view": view, "zoom": 1.0}
+
+    def _fd_view_cycle(self, d):
+        """详情态 ←→ : 周期循环 (FIN_VIEWS 顺序), 缩放复位."""
+        views = [v[0] for v in FIN_VIEWS]
+        cur = views.index(self.fdetail["view"]) \
+            if self.fdetail["view"] in views else 0
+        self.fdetail["view"] = views[(cur + d) % len(views)]
+        self.fdetail["zoom"] = 1.0
+
+    def _fd_stock_cycle(self, d):
+        """详情态 ↑↓ : 沿自选列表换股 (光标/滚动跟随, 周期保持)."""
+        items = self.fin_items()
+        if not items:
+            return
+        idx = next((i for i, it in enumerate(items)
+                    if qt_code(it["code"]) == self.fdetail["code"]),
+                   min(self.fsel, len(items) - 1))
+        idx = (idx + d) % len(items)
+        self.fsel = idx
+        if self.fsel < self.fscroll:
+            self.fscroll = self.fsel
+        if self.fsel >= self.fscroll + 6:
+            self.fscroll = self.fsel - 5
+        it = items[idx]
+        self.open_detail(qt_code(it["code"]), it.get("name") or it["code"],
+                         view=self.fdetail["view"])
 
     def ime_clear(self):
         """清空 IME 状态 (进出输入框/提交后调; 保留中英模式)."""
@@ -4182,22 +4294,49 @@ class App:
     TV_FIRST_TIMEOUT = 20.0                 # 起播无首帧判死 (白天源拥堵实测 10-17s)
     TV_STALL_TIMEOUT = 8.0                  # 播放中断流判定
 
-    @staticmethod
-    def tv_tabs():
-        """分组页签: 收藏在最前 (打开即看), 后接四大分组."""
-        import tv_channels
-        return ["收藏"] + tv_channels.GROUPS
+    def _tv_table(self):
+        """频道表 (云端唯一): (groups, [(名, 组, [urls])...]).
+
+        云端 tvcloud = {"ok":1, "groups":[...], "channels":[{n,g,u}]}
+        (王小二聚合, noteserver 静态直出); 未拉到/无效 → 空表 (页首提示
+        获取中, 拉到即换; 离线用磁盘缓存 tv_cloud.json 兜底). 每频道留
+        8 路, 非法 url 剔除."""
+        j = self.data.get("tvcloud")
+        if isinstance(j, dict) and j.get("ok") == 1 \
+                and isinstance(j.get("groups"), list) and j["groups"] \
+                and isinstance(j.get("channels"), list) and j["channels"]:
+            try:
+                chs = []
+                for c in j["channels"]:
+                    if not (isinstance(c, dict) and c.get("n")
+                            and isinstance(c.get("u"), list)):
+                        continue
+                    urls = [u for u in c["u"]
+                            if isinstance(u, str) and u.startswith("http")][:8]
+                    if urls:
+                        chs.append((str(c["n"]), str(c.get("g") or "其他"),
+                                    urls))
+                if chs:
+                    return [str(g) for g in j["groups"]], chs
+            except (TypeError, ValueError, KeyError):
+                pass
+        return [], []
+
+    def tv_tabs(self):
+        """分组页签: 收藏在最前 (打开即看), 后接云端表分组."""
+        return ["收藏"] + self._tv_table()[0]
 
     def tv_list(self, grp=None):
         """分组频道表 (grp=None → 当前组). grp 0=收藏 (名字→频道, 缺名剔),
-        1+ = tv_channels.GROUPS[grp-1]."""
-        import tv_channels
+        1+ = groups[grp-1]."""
         g = self.tv_grp if grp is None else grp
+        groups, chs = self._tv_table()
         if g == 0:
-            by = {c[0]: c for c in tv_channels.CHANNELS}
+            by = {c[0]: c for c in chs}
             return [by[n] for n in self.tv_fav if n in by]
-        return [c for c in tv_channels.CHANNELS
-                if c[1] == tv_channels.GROUPS[g - 1]]
+        if g > len(groups):
+            return []
+        return [c for c in chs if c[1] == groups[g - 1]]
 
     def tv_restore(self):
         """进 app 恢复上次分组/光标 (tv_last.json; grp 存页签名).
@@ -4567,25 +4706,41 @@ class App:
         acc, hi, soft, dim = (self.th("accent"), self.th("hi"),
                               self.th("soft"), self.th("dim"))
         lst = self.tv_list()
+        cloud = isinstance(self.data.get("tvcloud"), dict) \
+            and self.data.get("tvcloud", {}).get("ok") == 1
         self.tool_head(surf, "电视", "★ %d" % len(lst) if self.tv_grp == 0
-                       else "%d 台 · 实测源" % len(lst))
+                       else "%d 台 · %s" % (len(lst), "云端表" if cloud
+                                            else "获取中"))
         if self.tv_err:
             text(surf, clip_text(self.tv_err, 9, 200), 9,
                  self.th("danger"), (6, 15))
-        # 分组 tabs (收藏在最前)
+        # 分组 tabs (收藏在最前; 云端 9+ 组超屏宽 → 滑窗保证选中可见)
+        labs = [("★ " + g) if i == 0 else g
+                for i, g in enumerate(self.tv_tabs())]
+        wds = [textw(l, 11) + 13 for l in labs]
+        st = 0
+        while st < self.tv_grp and sum(wds[st:self.tv_grp + 1]) > W - 12:
+            st += 1                       # 左侧裁到选中可见为止
         gx = 6
-        for i, g in enumerate(self.tv_tabs()):
+        for i in range(st, len(labs)):
+            if gx > W - 4 and i > self.tv_grp:
+                break                     # 右侧出屏即停 (选中已可见)
             sel = i == self.tv_grp
-            lab = ("★ " + g) if i == 0 else g   # 框/字/步进同宽 (星号入框)
+            lab = labs[i]                 # 框/字/步进同宽 (星号入框)
             if sel:
                 r = pygame.Rect(gx - 3, 26, textw(lab, 11) + 6, 15)
                 pygame.draw.rect(surf, self.card(0), r, border_radius=3)
                 pygame.draw.rect(surf, acc, r, 1, border_radius=3)
             text(surf, lab, 11, hi if sel else soft, (gx, 28))
-            gx += textw(lab, 11) + 13
-        if not lst:                             # 空收藏组提示
-            textc(surf, "还没有收藏", 13, dim, W // 2, 72)
-            textc(surf, "列表里按 5 收藏喜欢的频道", 10, dim, W // 2, 94)
+            gx += wds[i]
+        if not lst:                             # 空收藏组 / 云表未拉到
+            if self.tv_grp == 0:
+                textc(surf, "还没有收藏", 13, dim, W // 2, 72)
+                textc(surf, "列表里按 5 收藏喜欢的频道", 10, dim, W // 2, 94)
+            else:
+                textc(surf, "云端列表获取中…", 13, dim, W // 2, 72)
+                textc(surf, "拉到即显示 · 离线用上次缓存", 10, dim,
+                      W // 2, 94)
             self.tool_foot(surf, ("←→ 分组", "5 收藏", "Esc 返回"))
             return
         # 频道列表 4 行 (本地曲库列表同款)
@@ -4909,6 +5064,16 @@ class App:
             self.page = k - pygame.K_3        # 想法=4 电台=5 行情=6 新闻=7 工具=8
                                               # (主页仅长按 Esc)
             self.in_input = False
+        elif self.page == 3 and self.fdetail and \
+                k in (pygame.K_LEFT, pygame.K_RIGHT,
+                      pygame.K_UP, pygame.K_DOWN):
+            # 详情态方向键: ←→ 切周期 / ↑↓ 沿自选换股 (Stocks app 同款,
+            # 不再翻页 — 详情是模态视图, Esc/Enter 关; 条件限定方向键,
+            # 其余键照旧沿链下放给下面 page==3 的 m/d/9/0 处理)
+            if k in (pygame.K_LEFT, pygame.K_RIGHT):
+                self._fd_view_cycle(1 if k == pygame.K_RIGHT else -1)
+            else:
+                self._fd_stock_cycle(1 if k == pygame.K_DOWN else -1)
         elif k in (pygame.K_LEFT, pygame.K_UP):
             if self.page == 5:
                 self.tool_grid_key(k)
@@ -8134,6 +8299,8 @@ class App:
                 cards = self.cmd_cards()
             base = self.card(0)
             cols, cwid, chh, tgap = 3, 102, 61, 3
+            qt = parse_qt_text(self.data.get("quotes") or "") if view == 0 \
+                else None                       # sparkline 昨收基线用
             for i in range(6):
                 idx = self.fscroll + i
                 if idx >= len(cards):
@@ -8149,24 +8316,59 @@ class App:
                 pygame.draw.rect(surf, border, r, 1, border_radius=5)
                 if view == 0 and idx == self.fsel:
                     pygame.draw.rect(surf, acc, r, 1, border_radius=5)
-                # 三行数据水平居中, 行距均分 (名称/价格/涨跌)
+                # 数据行水平居中; 自选卡压紧三行, 底部嵌分时实时行情线
                 cx = r.x + cwid // 2
-                textc(surf, clip_text(name, 13, cwid - 8), 13, soft,
-                      cx, r.y + 7)
-                textc(surf, self._fmt_price(price) if price else "--", 16,
-                      colr if price else dim, cx, r.y + 25)
-                chgl = ("%s%.2f  %s" % ("+" if chg > 0 else "", chg,
-                                        self._fmt_pct(pct))) if pct else "--"
-                textc(surf, chgl, 11, colr if pct else dim, cx, r.y + 45)
+                if view == 0:
+                    # 名称 / [涨跌值 价格 百分比] 同行 / 大幅分时线
+                    # (2026-11-29 用户定版: 涨跌值在价左, 百分比在价右;
+                    #  行距按实测字高重排 — 旧版名称 11px@y+4 与股价
+                    #  15px@y+14 渲染面重叠 2px)
+                    textc(surf, clip_text(name, 13, cwid - 8), 11, soft,
+                          cx, r.y + 3)
+                    if price:
+                        pstr = "%.0f" % price if price >= 1000 \
+                            else self._fmt_price(price)
+                        pw = textw(pstr, 13)
+                        textc(surf, pstr, 13, colr, cx, r.y + 16)
+                        if pct:
+                            ystr = self._fmt_pct(pct)
+                            cbase = "+" if chg > 0 else ""
+                            cstr = "%s%.2f" % (cbase, chg)
+                            for nd in (1, 0):   # 横向装不下先降涨跌值精度
+                                if textw(cstr, 8) + pw + textw(ystr, 8) \
+                                        <= cwid - 10:
+                                    break
+                                cstr = "%s%%.%df" % (cbase, nd) % chg
+                            text(surf, cstr, 8, colr,
+                                 (cx - pw // 2 - 2, r.y + 19), right=True)
+                            text(surf, ystr, 8, colr,
+                                 (cx + pw // 2 + 2, r.y + 19))
+                    else:
+                        textc(surf, "--", 13, dim, cx, r.y + 16)
+                    f = qt.get(code) if qt else None
+                    self._fin_spark(surf,
+                                    pygame.Rect(r.x + 4, r.y + 31,
+                                                cwid - 8, 27),
+                                    qt_code(code),
+                                    qt_num(f, 4) if qt_ok(f) else None, colr)
+                else:
+                    textc(surf, clip_text(name, 13, cwid - 8), 13, soft,
+                          cx, r.y + 7)
+                    textc(surf, self._fmt_price(price) if price else "--", 16,
+                          colr if price else dim, cx, r.y + 25)
+                    chgl = ("%s%.2f  %s" % ("+" if chg > 0 else "", chg,
+                                            self._fmt_pct(pct))) if pct else "--"
+                    textc(surf, chgl, 11, colr if pct else dim, cx, r.y + 45)
 
-        # 底部子页快捷键
-        y = 151
-        text(surf, "4 切换行情", 13, acc if view else soft, (6, y))
-        text(surf, "ENTER 日线", 13, soft, (6 + textw("4 切换行情", 13)
-                                            + textw("我我", 13), y))
-        if view == 0:
-            text(surf, "n 添加 · d 删", 13, soft, (W - 6, y),
-                 right=True)
+        # 底部子页快捷键 (列表态; 详情态此处画周期 chip 条)
+        if not self.fdetail:
+            y = 151
+            text(surf, "4 切换行情", 13, acc if view else soft, (6, y))
+            text(surf, "ENTER 日线", 13, soft, (6 + textw("4 切换行情", 13)
+                                                + textw("我我", 13), y))
+            if view == 0:
+                text(surf, "n 添加 · d 删", 13, soft, (W - 6, y),
+                     right=True)
 
         # 添加自选股输入框 (第 2 排卡片之上浮层)
         if self.fin_input:
@@ -8186,6 +8388,31 @@ class App:
                  (r.right - 8, ty + 3), right=True)
             if not self.ime_bar(surf, 146):
                 pass
+
+    def _fin_spark(self, surf, r, code, prev_close, colr):
+        """卡片实时行情线 (Stocks app sparkline 同款): 当日分时收盘折线 +
+        昨收虚线基线; 无数据画中位灰线占位 (数据由 poll 按 sp:<code> 拉)."""
+        border = self.th("border")
+        prices = parse_minute(self.data.get("sp:" + code) or {}, code)
+        if len(prices) < 2:
+            for gx in range(r.x, r.right - 2, 6):
+                pygame.draw.line(surf, border, (gx, r.centery),
+                                 (gx + 3, r.centery), 1)
+            return
+        lo, hi_ = min(prices), max(prices)
+        if prev_close:
+            lo, hi_ = min(lo, prev_close), max(hi_, prev_close)
+        span = (hi_ - lo) or 1.0
+        surf.set_clip(r)
+        if prev_close:                          # 昨收基线虚线
+            by = r.y + int((hi_ - prev_close) / span * (r.height - 1))
+            for gx in range(r.x, r.right - 2, 6):
+                pygame.draw.line(surf, border, (gx, by), (gx + 3, by), 1)
+        pts = [(r.x + int(i / (len(prices) - 1) * (r.width - 1)),
+                r.y + int((hi_ - v) / span * (r.height - 1)))
+               for i, v in enumerate(prices)]
+        pygame.draw.lines(surf, colr, False, pts, 1)
+        surf.set_clip(None)
 
     def _fin_sync_tag(self):
         """行情页右上同步状态: Oneapp 云 (登录即有); 未登录显示 本地."""
@@ -8223,6 +8450,17 @@ class App:
         text(surf, txt, 13, dim, (tx + vw - off, vy))
         surf.set_clip(None)
 
+    @staticmethod
+    def _kline_dt(view, dt):
+        """K线时间标签: 日/周 '2026-10-30'→'26-10-30'; 月 '2026-10'→'26-10';
+        分钟级 '202611271430'→'11/27 14:30'."""
+        dt = str(dt)
+        if len(dt) == 12:
+            return "%s/%s %s:%s" % (dt[4:6], dt[6:8], dt[8:10], dt[10:12])
+        if len(dt) >= 7:
+            return dt[2:]                 # '2026-11-27'→'26-11-27' / '2026-11'→'26-11'
+        return dt
+
     def draw_fin_detail(self, surf):
         acc, hi, soft, dim = (self.th("accent"), self.th("hi"),
                               self.th("soft"), self.th("dim"))
@@ -8231,9 +8469,10 @@ class App:
 
         # 头部
         text(surf, clip_text(name, 13, 120), 13, hi, (6, 3))
-        text(surf, code + (" · 分时" if d["view"] == "min" else " · 日K"), 9,
+        text(surf, code + " · " + FIN_VIEW_LBL.get(d["view"], d["view"]), 9,
              dim, (10 + textw(clip_text(name, 13, 120), 13), 7))
-        text(surf, "9 放大 · 0 缩小 · Enter 返回", 11, dim, (W - 6, 4), right=True)
+        text(surf, "←→ 周期 · 9/0 缩放 · Enter 返回", 11, dim, (W - 6, 4),
+             right=True)
 
         # 价格行: 详情价取 quotes, 兜底 portfolio
         price = pchg = chg = 0
@@ -8260,18 +8499,38 @@ class App:
         r = pygame.Rect(2, 44, W - 4, 106)
         pygame.draw.rect(surf, self.card(0), r, border_radius=4)
         pygame.draw.rect(surf, self.th("border"), r, 1, border_radius=4)
+        span = ""
         if d["view"] == "min":
             prices = parse_minute(self.data.get("minute") or {}, code)
             self._draw_line_chart(surf, r, prices, baseline=prev_close if f else None,
                                   labels=("9:30", "11:30/13:00", "15:00"),
                                   zoom=d.get("zoom", 1.0))
         else:
-            days = parse_day(self.data.get("day") or {}, code)
-            closes = [x[2] for x in days]
-            self._draw_line_chart(surf, r, closes, baseline=None,
-                                  labels=(days[0][0][2:] if days else "",
-                                          "", days[-1][0][2:] if days else ""),
-                                  color=col, zoom=d.get("zoom", 1.0))
+            tag = FIN_VIEW_TAG[d["view"]]
+            kl = parse_kline(self.data.get(tag) or {}, code,
+                             kline_keys(d["view"]))
+            shown = self._draw_candles(surf, r, kl, zoom=d.get("zoom", 1.0))
+            if shown:
+                d0 = self._kline_dt(d["view"], shown[0][5])
+                d1 = self._kline_dt(d["view"], shown[-1][5])
+                if d["view"] in ("day", "week", "month"):
+                    span = "%s-%s" % (d0[3:], d1[3:])   # 去世纪 (省宽)
+                else:
+                    span = "%s-%s" % (d0[7:], d1[7:])   # 分钟级只留时分
+
+        # 底部周期 chip 条 (Stocks app 同款): 当前周期高亮, 右端数据跨度
+        x = 6
+        for v, lab, _tag in FIN_VIEWS:
+            cw = textw(lab, 10) + 8
+            if v == d["view"]:
+                pygame.draw.rect(surf, acc, (x, 153, cw, 14), border_radius=4)
+                textc(surf, lab, 10, self.th("page"),
+                      x + cw // 2, 155)
+            else:
+                textc(surf, lab, 10, dim, x + cw // 2, 155)
+            x += cw + 2
+        if span and x < W - 6 - textw(span, 9) - 10:
+            text(surf, span, 9, dim, (W - 6, 157), right=True)
 
     def _draw_line_chart(self, surf, r, ys, baseline=None, labels=("", "", ""),
                          color=None, zoom=1.0):
@@ -8316,6 +8575,66 @@ class App:
         for lab, xx in zip(labels, (r.x + 6, r.centerx - 12, r.right - 44)):
             if lab:
                 text(surf, lab, 7, dim, (xx, r.bottom - 11))
+
+    def _draw_candles(self, surf, r, cs, zoom=1.0):
+        """蜡烛图 (Stocks app draw_candles 同款): OHLC 蜡烛 + 底部成交量条 +
+        右侧价格轴 (高低标签 + 最新价色块). cs=[(open, high, low, close,
+        vol, dt)] (parse_kline), 红涨绿跌; 缩放作用在时间轴 (9/0 = 显示
+        更少/更多根数, y 向始终贴合可见根数极值不裁边); 返回实际显示的
+        cs 子集 (供跨度标签)."""
+        dim = self.th("dim")
+        if not cs:
+            textc(surf, "数据获取中…", 9, dim, r.centerx, r.y + 44)
+            return []
+        AX_W, VOL_H = 40, 13
+        px = pygame.Rect(r.x + 4, r.y + 3, r.width - 8 - AX_W,
+                         r.height - 6 - VOL_H - 3)      # 价格区
+        vr = pygame.Rect(px.x, r.bottom - 3 - VOL_H, px.width, VOL_H)
+        slot = max(2, min(12, int(round(5.0 * zoom))))  # 槽位: 2(缩到最多)~12px
+        body = max(1, slot - 2)
+        n_fit = max(1, px.width // slot)
+        cs = cs[-n_fit:]
+        hi_ = max(c[1] for c in cs)
+        lo = min(c[2] for c in cs)
+        span = (hi_ - lo) or 1.0
+
+        def y(v):
+            return px.y + int((hi_ - v) / span * px.height)
+
+        border = self.th("border")
+        for gy in (px.y, px.y + px.height // 2, px.y + px.height):
+            for gx in range(px.x, px.right - 2, 8):     # 网格虚线 (顶/中/底)
+                pygame.draw.line(surf, border, (gx, gy), (gx + 4, gy), 1)
+        surf.set_clip(r)
+        vmax = max((c[4] for c in cs), default=0.0) or 1.0
+        vcol = self.card(0)
+        for i, (o, h, l, c, v, _dt) in enumerate(cs):
+            x = px.right - (len(cs) - i) * slot + slot // 2
+            colr = self.th("danger") if c >= o else self.th("ok")
+            pygame.draw.line(surf, colr, (x, y(h)), (x, y(l)), 1)
+            bt, bb = y(max(o, c)), y(min(o, c))
+            bw = min(body, slot - 1)
+            pygame.draw.rect(surf, colr,
+                             (x - bw // 2, bt, bw, max(1, bb - bt)))
+            if v:                                       # 成交量条 (向卡底色淡化)
+                vh = max(1, int(vr.height * v / vmax))
+                pygame.draw.rect(surf, self._tint(vcol, colr, 0.45),
+                                 (x - bw // 2, vr.bottom - vh, bw, vh))
+        # 最新价: 虚线 + 右轴色块标签 (高低标签让位)
+        last = cs[-1]
+        ly = y(last[3])
+        colr = self.th("danger") if last[3] >= last[0] else self.th("ok")
+        ax = px.right + 2
+        for v, vy in ((hi_, px.y), (lo, px.y + px.height - 8)):
+            if abs(vy - ly) > 12:
+                text(surf, self._fmt_price(v), 7, dim, (ax, vy))
+        for gx in range(px.x, px.right - 2, 8):
+            pygame.draw.line(surf, colr, (gx, ly), (gx + 4, ly), 1)
+        surf.set_clip(None)
+        pygame.draw.rect(surf, colr, (ax - 2, ly - 6, r.right - ax + 1, 12))
+        textc(surf, self._fmt_price(last[3]), 7, self.th("page"),
+              ax - 2 + (r.right - ax + 1) // 2, ly - 3)
+        return cs
 
     # ── 工具页: 万年历 / 汇率 ──
     # ── 新闻页 (car-dash 同源 /news/feeds, 13px) ──
@@ -9523,6 +9842,26 @@ def demo_data():
             ["2026-10-%02d" % (i + 1), 1480.0 + i * 2.0, 1490.0 + i * 2.0,
              1500.0 + i * 2.0, 1475.0 + i * 2.0] for i in range(20)
         ]}}},
+        "mk5": {"code": 0, "data": {"sh600519": {"m5": [
+            ["20261127%02d%02d" % ((9 + (30 + i * 5) // 60) % 24,
+                                   (30 + i * 5) % 60),
+             1500.0 + i, 1502.0 + i, 1504.0 + i, 1498.0 + i,
+             10000.0 + i * 100.0] for i in range(48)
+        ]}}},
+        "week": {"code": 0, "data": {"sh600519": {"qfqweek": [
+            ["2026-11-%02d" % (7 * (i % 4) + 2), 1480.0 + i * 3.0,
+             1490.0 + i * 3.0, 1500.0 + i * 3.0, 1475.0 + i * 3.0,
+             200000.0 + i * 1000.0] for i in range(8)
+        ]}}},
+        "month": {"code": 0, "data": {"sh600519": {"qfqmonth": [
+            ["2026-%02d" % (i + 1), 1450.0 + i * 5.0, 1465.0 + i * 5.0,
+             1470.0 + i * 5.0, 1445.0 + i * 5.0,
+             900000.0 + i * 5000.0] for i in range(8)
+        ]}}},
+        "sp:sh600519": {"code": 0, "data": {"sh600519": {"data": {"data": [
+            "%03d %.2f" % (930 + i // 60, 1500.0 + 15.0 * (i / 60.0))
+            for i in range(0, 61)
+        ]}}}},
         "rate": {"ok": True, "base": "USD",
                  "rates": {"USD": 1.0, "CNY": 6.6908, "EUR": 0.8958,
                            "JPY": 158.32, "GBP": 0.7475, "HKD": 7.8396,

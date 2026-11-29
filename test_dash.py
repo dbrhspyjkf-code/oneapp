@@ -479,6 +479,128 @@ def test_render():
     print("render OK (6 pages + dialog + ideas-local + fin + tools/news)")
 
 
+def test_fin_kline():
+    """行情 K线/实时行情线 (Stocks app 同款): parse_kline 统一解析 + 周期
+    切换按键 + 按周期取数 + 卡片分时线取数 + 蜡烛/spark 渲染冒烟."""
+    import dash
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    canvas = pygame.Surface((dash.W, dash.H))
+    tmp = tempfile.mkdtemp(prefix="oneapp")
+    dash.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+
+    # parse_kline: mkline 行 [dt, open, close, high, low, vol] (close 在高低前)
+    j = {"data": {"sh600519": {"m5": [
+        ["202611271430", "12.22", "12.21", "12.24", "12.19", "128347.00"],
+        ["202611271445", "12.21", "12.22", "12.24", "12.19", "183830.00", {}],
+        ["bad", "x", "12.22", "12.24", "12.19", "1.0"],        # 坏行跳过
+        ["202611271500", "12.24", "12.23", "12.26", "12.22"],  # 无量兜底 vol=0
+    ]}}}
+    kl = dash.parse_kline(j, "sh600519", ("m5",))
+    assert kl == [(12.22, 12.24, 12.19, 12.21, 128347.0, "202611271430"),
+                  (12.21, 12.24, 12.19, 12.22, 183830.0, "202611271445"),
+                  (12.24, 12.26, 12.22, 12.23, 0.0, "202611271500")], kl
+    assert dash.parse_kline({}, "sh600519", ("m5",)) == []
+    # qfq 日/周/月 key 候选 (qfq 前缀优先); 分钟级 key = m5/m15/m30/m60
+    assert dash.kline_keys("day") == ("qfqday", "day")
+    assert dash.kline_keys("week") == ("qfqweek", "week")
+    assert dash.kline_keys("month") == ("qfqmonth", "month")
+    assert dash.kline_keys("5m") == ("m5",) and dash.kline_keys("60m") == ("m60",)
+    jw = {"data": {"sh600519": {"qfqweek": [
+        ["2026-11-27", "1426.30", "1485.75", "1489.09", "1423.90",
+         "214851.000"]]}}}
+    assert dash.parse_kline(jw, "sh600519", ("qfqweek", "week"))[0][:4] == \
+        (1426.30, 1489.09, 1423.90, 1485.75)
+    # 时间标签: 分钟→'11/27 14:30'; 日→'26-11-27'; 月→'26-11'
+    assert dash.App._kline_dt("5m", "202611271430") == "11/27 14:30"
+    assert dash.App._kline_dt("day", "2026-11-27") == "26-11-27"
+    assert dash.App._kline_dt("month", "2026-11") == "26-11"
+
+    app = dash.App(FakeNet())
+    app.data = dash.demo_data()
+    app.page = 3
+    app.net.mode = "online"                       # poll 取数有 online 门
+
+    # poll: 详情按周期拉对应端点 (分钟 K 参数用 m5; 日/周/月 fqkline qfq)
+    app.open_detail("sh600519", "贵州茅台", view="5m")
+    app.net.got = []
+    app.poll()
+    assert ("pub", "mk5", dash.MK_BASE + "sh600519,m5,,320") in app.net.got, \
+        app.net.got
+    for v, param, tag in (("week", "week,,,80,qfq", "week"),
+                          ("month", "month,,,60,qfq", "month"),
+                          ("day", "day,,,250,qfq", "day")):
+        app.fdetail["view"] = v
+        app.net.got = []
+        app.poll()
+        assert ("pub", tag, dash.IFZQ_BASE +
+                "fqkline/get?param=sh600519," + param) in app.net.got, (v, app.net.got)
+    app.fdetail["view"] = "min"
+    app.net.got = []
+    app.poll()
+    assert ("pub", "minute", dash.IFZQ_BASE +
+            "minute/query?code=sh600519") in app.net.got
+
+    # 列表态 poll: 可见自选卡逐股拉分时 (sp:<code>, 实时行情线; 裸码补前缀)
+    app.fdetail = None
+    app.watch = {"items": [{"code": "sh600519", "name": ""},
+                           {"code": "000001", "name": ""}]}
+    app.net.got = []
+    app.poll()
+    assert ("pub", "sp:sh600519", dash.IFZQ_BASE +
+            "minute/query?code=sh600519") in app.net.got, app.net.got
+    assert ("pub", "sp:sz000001", dash.IFZQ_BASE +
+            "minute/query?code=sz000001") in app.net.got, app.net.got
+
+    # 详情渲染冒烟: 全部周期 (无数据周期画 '数据获取中' 不崩)
+    for v in ("min", "5m", "15m", "30m", "60m", "day", "week", "month"):
+        app.open_detail("sh600519", "贵州茅台", view=v)
+        app.draw(canvas)
+    # chip 条宽度: 8 档周期不超屏 (起点 6, chip=textw+8, 间隙 2)
+    w = sum(dash.textw(lab, 10) + 10 for _v, lab, _t in dash.FIN_VIEWS) + 6
+    assert w <= 316, w
+
+    # 周期循环: ←→ 走 FIN_VIEWS 顺序 + 缩放复位; m/d 直跳
+    app.open_detail("sh600519", "贵州茅台", view="month")
+    app.key(pygame.K_RIGHT)
+    assert app.fdetail["view"] == "min"           # 末位右环绕到分时
+    app.fdetail["zoom"] = 2.0
+    app.key(pygame.K_LEFT)
+    assert app.fdetail["view"] == "month" and app.fdetail["zoom"] == 1.0
+    app.key(pygame.K_m)
+    assert app.fdetail["view"] == "min"
+    app.key(pygame.K_d)
+    assert app.fdetail["view"] == "day"
+    # ↑↓ 沿自选换股 (无行情 → watch 原序; 光标/滚动跟随, 周期保持)
+    app.data["quotes"] = ""
+    app.watch = {"items": [{"code": "sh600519", "name": "贵州茅台"},
+                           {"code": "sz000001", "name": "平安银行"}]}
+    app.fdetail["view"] = "5m"
+    app.key(pygame.K_DOWN)
+    assert app.fdetail["code"] == "sz000001" and \
+        app.fdetail["view"] == "5m" and app.fsel == 1
+    app.key(pygame.K_UP)
+    assert app.fdetail["code"] == "sh600519" and app.fsel == 0
+    # 详情态 ←→↑↓ 不再翻页 (模态: Esc/Enter 才关)
+    app.key(pygame.K_LEFT)
+    assert app.page == 3 and app.fdetail
+    # 卡片实时行情线渲染 (有 sp 数据折线 + 无数据灰线占位)
+    app.fdetail = None
+    app.draw(canvas)
+    app.data.pop("sp:sh600519")
+    app.draw(canvas)
+    # 蜡烛时间轴缩放: 放大显示更少根数 (返回可见子集供跨度标签)
+    big = [(float(i), float(i) + 1.0, float(i) - 1.0, float(i) + 0.5,
+            float(i) * 10.0, "2026%04d" % (100 + i)) for i in range(200)]
+    rr = pygame.Rect(2, 44, 316, 106)
+    s1 = app._draw_candles(canvas, rr, big, zoom=1.0)
+    s2 = app._draw_candles(canvas, rr, big, zoom=2.0)
+    s3 = app._draw_candles(canvas, rr, big, zoom=0.5)
+    assert len(s2) < len(s1) < len(s3) and s1[-1] == big[-1] \
+        and len(s1) > 10, (len(s3), len(s1), len(s2))
+    print("fin_kline OK  (parse/keys/poll/cycle/stock-cycle/spark/chip/zoom)")
+
+
 def test_tools():
     """工具子应用: 换算 / 网格路由 / 万年历 / 双色球 / 计时器."""
     import dash
@@ -3617,6 +3739,7 @@ def test_tv():
     tmp = tempfile.mkdtemp(prefix="oneapp")
     dash.TV_LAST_CACHE = os.path.join(tmp, "tv_last.json")
     dash.TV_FAV_CACHE = os.path.join(tmp, "tv_fav.json")
+    dash.TV_CLOUD_CACHE = os.path.join(tmp, "tv_cloud.json")   # 云表隔离
 
     # ── 台表: 90 条实测源 (2026-11-21 设备侧体检重排, 死源剔除),
     #    4 组齐全, 无空名/坏协议/短时效 token; ≥20 台多路备胎 ──
@@ -3636,6 +3759,12 @@ def test_tv():
 
     # ── argv: 硬解 copy 前缀 + 解码器旗标; 软解无; 关音频 -an ──
     app = dash.App(FakeNet())
+    # 频道表已是云端唯一 (无内置兜底) → 注入云表 fixture (同数据云格式),
+    # 让整条播放链走 _tv_table 真路径
+    app.data["tvcloud"] = {
+        "ok": 1, "groups": list(tv_channels.GROUPS),
+        "channels": [{"n": n, "g": g, "u": us}
+                     for n, g, us in tv_channels.CHANNELS]}
     app.page = 5
     app.tool = "tv"
     a_hw = app.tv_argv("http://x/live.m3u8", True, True)
@@ -3855,6 +3984,7 @@ def test_tv():
             == {"grp": "卫视", "sel": 3}
         app.tv_stop()
         app2 = dash.App(FakeNet())            # 新会话恢复 (名寻位)
+        app2.data["tvcloud"] = app.data["tvcloud"]   # 同云表 (缓存已隔离)
         app2.tool = "tv"
         app2.tv_restore()
         assert app2.tv_grp == 2 and app2.tv_sel == 3
@@ -3912,6 +4042,76 @@ def test_tv():
             except OSError:
                 pass
     print("tv OK  (95 源 · 状态机/看门狗/重试梯级/焦点/持久化)")
+
+
+def test_tv_cloud():
+    """电视云端频道表 (王小二聚合, noteserver 静态直出): poll 拉数 /
+    校验落缓存 / 表切换内置兜底 / 光标钳制 / 页签滑窗渲染 / 收藏按名."""
+    import dash
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    canvas = pygame.Surface((dash.W, dash.H))
+    tmp = tempfile.mkdtemp(prefix="oneapp")
+    dash.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+    dash.TV_FAV_CACHE = os.path.join(tmp, "tv_fav.json")
+    dash.TV_LAST_CACHE = os.path.join(tmp, "tv_last.json")
+    dash.TV_CLOUD_CACHE = os.path.join(tmp, "tv_cloud.json")
+
+    app = dash.App(FakeNet())
+    assert app.tv_tabs() == ["收藏"]          # 无云端无缓存 → 空表只剩收藏
+    assert app.tv_list(1) == []              # 云表未拉到: 无内置兜底
+
+    # poll: 进电视工具即拉云端表 (TTL 3600)
+    app.tool = "tv"
+    app.draw(canvas)                          # '云端列表获取中…' 空态渲染
+    app.poll_tool()
+    assert ("pub", "tvcloud", dash.TV_CLOUD_URL) in app.net.got, app.net.got
+
+    # on_net: 坏数据不入表 (ok≠1 / 非对象)
+    app.on_net("data", "tvcloud", {"ok": 0, "channels": []})
+    assert "tvcloud" not in app.data
+    app.on_net("data", "tvcloud", "junk")
+    assert "tvcloud" not in app.data
+
+    # 好数据: 表切换 + 磁盘缓存 + 无效 url 剔除 + 光标钳制
+    cloud = {"ok": 1,
+             "groups": ["央视", "卫视", "地方", "国际", "4K8K频道",
+                        "历年春晚", "咪视界", "睛彩频道", "轮播"],
+             "channels": [
+                 {"n": "CCTV1", "g": "央视",
+                  "u": ["http://a/1.m3u8", "http://b/1.m3u8"]},
+                 {"n": "CCTV-4K", "g": "4K8K频道", "u": ["http://a/4k.m3u8"]},
+                 {"n": "坏频道", "g": "央视", "u": ["ftp://x"]},   # 无效 url → 剔
+                 {"n": "CCTV2", "g": "央视", "u": ["http://a/2.m3u8"]},
+             ]}
+    app.on_net("data", "tvcloud", cloud)
+    assert app.data["tvcloud"]["ok"] == 1
+    import json as _j
+    assert _j.load(open(dash.TV_CLOUD_CACHE))["ok"] == 1    # 落磁盘缓存
+    assert app.tv_tabs() == ["收藏"] + cloud["groups"]
+    assert len(app.tv_list(5)) == 1 and app.tv_list(5)[0][0] == "CCTV-4K"
+    assert [c[0] for c in app.tv_list(1)] == ["CCTV1", "CCTV2"]   # 坏频道剔
+    assert app.tv_list(1)[0][2] == ["http://a/1.m3u8", "http://b/1.m3u8"]
+    app.tv_grp = 1
+    app.tv_sel = 99
+    app.on_net("data", "tvcloud", cloud)   # 表再变 → 光标钳回组内末位
+    assert app.tv_sel == 1, app.tv_sel
+
+    # 开机缓存秒显: 新 App 实例从磁盘缓存恢复云表 (模式切换同路径)
+    app2 = dash.App(FakeNet())
+    assert app2.tv_tabs() == ["收藏"] + cloud["groups"]
+
+    # 页签滑窗渲染: 9 组超屏宽不崩, 逐组切换 (选中页签恒可见)
+    app.tool = "tv"
+    for grp in range(len(app.tv_tabs())):
+        app.tv_grp = grp
+        app.tv_sel = min(app.tv_sel, max(0, len(app.tv_list()) - 1))
+        app.draw(canvas)
+    # 收藏组: 云表按名字找 (缺名剔)
+    app.tv_fav = ["CCTV-4K", "不存在"]
+    assert [c[0] for c in app.tv_list(0)] == ["CCTV-4K"]
+    app.draw(canvas)
+    print("tv_cloud OK  (poll/validate/cache/table/clamp/tabs-window/fav)")
 
 
 def _sched_app(tmp, **cfg):
@@ -4461,12 +4661,14 @@ if __name__ == "__main__":
     test_news_parse()
     test_net_cache()
     test_render()
+    test_fin_kline()
     test_tools()
     test_music()
     test_mu_airplay()
     test_radio_out()
     test_radio_groups()
     test_tv()
+    test_tv_cloud()
     test_voice()
     test_ime()
     test_mail_parse()
