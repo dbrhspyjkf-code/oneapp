@@ -133,7 +133,9 @@ class Voice:
     STT_WAIT = 5.0                        # post-wait 二段等 stt
     VAD_TAIL = 1.2                        # 尾静音自动收音 (秒)
     VAD_MINB = 24000                      # 自动收音最少音频 (~0.75s)
-    MIC_STALL = 4.0                       # 零字节判麦死 (秒)
+    MIC_STALL = 4.0                       # 零字节判麦死 (重开兜底耗尽后)
+    MIC_RETRY_AT = 1.2                    # 零字节重开间隔 (秒)
+    MIC_RESPAWNS = 3                      # 静音重开次数上限
 
     def __init__(self, tag="app", mixer_apply=None, rec_max=60,
                  bridge_path=BRIDGE, identity_path=IDENTITY_PATH,
@@ -248,6 +250,23 @@ class Voice:
         self.cancel()
         self._br_kill()
 
+    @staticmethod
+    def _kill_mic(mic):
+        """SIGTERM + 回收 — 采集口释放以进程退出为准, 不 wait 等于没释放."""
+        if mic is None:
+            return
+        try:
+            mic.terminate()
+        except Exception:
+            pass
+        try:
+            mic.wait(timeout=2)
+        except Exception:
+            try:
+                mic.kill()
+            except Exception:
+                pass
+
     # ── WiFi PSM (2026-12-02 破案: PSM 下流式 TCP 停摆 — 桥接器消费不动,
     #   worker 阻塞, arecord XRUN 丢音 → 云端只拿到碎片 → 识别全废; 蓝牙
     #   卡顿案同机制. launcher 免密窄 sudoers 同款命令, 无规则时降级跳过) ──
@@ -351,10 +370,7 @@ class Voice:
                 r, _, _ = select.select([mic.stdout], [], [], 0.1)
                 if r:
                     got += os.read(mic.stdout.fileno(), 4096)
-            try:
-                mic.terminate()
-            except Exception:
-                pass
+            self._kill_mic(mic)
             n = len(got) // 2
             if n < 100:
                 return 0.0
@@ -436,6 +452,7 @@ class Voice:
             sil_at = None                   # 尾静音起始
             prog_at = time.monotonic()      # 上次 mic 字节推进时刻
             prog_nb = 0
+            respawns = 0
             vlog("connected, mic on (noise=%.0f th=%.0f)" % (noise, vad_th))
             while True:
                 now = time.monotonic()
@@ -444,10 +461,7 @@ class Voice:
                     return
                 if self._stop.is_set() and stop_at is None:
                     stop_at = now
-                    try:
-                        mic.terminate()
-                    except Exception:
-                        pass
+                    self._kill_mic(mic)
                     send({"cmd": "listen_stop"})
                     self.phase = "transcribing"
                 if stop_at is not None and now - stop_at > self.STOP_WAIT:
@@ -478,21 +492,27 @@ class Voice:
                               "pcm": base64.b64encode(chunk).decode()})
                     elif stop_at is None:          # 麦克风意外 EOF
                         stop_at = now
-                        try:
-                            mic.terminate()
-                        except Exception:
-                            pass
+                        self._kill_mic(mic)
                         send({"cmd": "listen_stop"})
                         self.phase = "transcribing"
                 if nb == prog_nb:
-                    if now - prog_at > self.MIC_STALL:  # 零字节=麦死 (fork 竞态/
-                        self.err = "麦克风不可用"   # 设备占用等), 别干等
+                    # 零字节 1.2s = 本把 open 没拿到流 (驱动半死态: open 成功
+                    # banner 正常但 ADC 不吐) → 完整回收后 fresh open, 3 次兜底
+                    if now - prog_at > self.MIC_RETRY_AT \
+                            and respawns < self.MIC_RESPAWNS \
+                            and stop_at is None:
+                        respawns += 1
+                        vlog("mic silent %.1fs nb=%d — respawn #%d"
+                             % (now - prog_at, nb, respawns))
+                        self._kill_mic(mic)
+                        mic = self._spawn_mic()
+                        mfd = mic.stdout.fileno()
+                        prog_at = now
+                    elif now - prog_at > self.MIC_STALL + 4.0:
+                        self.err = "麦克风不可用"    # 重开也没救回来
                         vlog("mic stall %.1fs nb=%d — abort"
                              % (now - prog_at, nb))
-                        try:
-                            mic.terminate()
-                        except Exception:
-                            pass
+                        self._kill_mic(mic)
                         break
                 else:
                     prog_at, prog_nb = now, nb
@@ -550,11 +570,7 @@ class Voice:
                         break
         finally:
             self._psm_set(True, vlog)      # 轮末恢复省电 (launcher 语义)
-            if mic is not None:
-                try:
-                    mic.terminate()
-                except Exception:
-                    pass
+            self._kill_mic(mic)
             if self._br is not None and self._br.poll() is None:
                 try:                       # 掐 LLM/TTS 管线; 桥保活复用
                     self._br.stdin.write(b'{"cmd":"abort"}\n')

@@ -334,17 +334,22 @@ def test_mic_stall():
     """麦 fork 后零字节 (多线程 preexec 竞态形态) → 看门狗 4s 内报 麦克风不可用."""
     brs = []
 
+    spawned = [0]
+
     def dead_mic():
-        p = FakeProc()                     # 不喂任何数据
-        return p
+        spawned[0] += 1                     # 不喂任何数据 (respawn 计数验证)
+        return FakeProc()
     v = make_voice(counter_spawn(lambda: FakeBridge(), brs), dead_mic)
-    v.MIC_STALL = 0.8
+    v.MIC_RETRY_AT = 0.3
+    v.MIC_RESPAWNS = 1
+    v.MIC_STALL = 0.5
     v.start("idea")
     t0 = time.monotonic()
     assert wait_done(v) == "done"
     r = v.take()
     assert r[1] is None and r[2] == "麦克风不可用", r
     assert time.monotonic() - t0 < 4, "watchdog too slow"
+    assert spawned[0] == 2, spawned          # 1 次原把 + 1 次重开
 
 
 def test_identity_and_available():
