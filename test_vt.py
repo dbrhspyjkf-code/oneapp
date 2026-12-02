@@ -342,14 +342,14 @@ def test_mic_stall():
     v = make_voice(counter_spawn(lambda: FakeBridge(), brs), dead_mic)
     v.MIC_RETRY_AT = 0.3
     v.MIC_RESPAWNS = 1
-    v.MIC_STALL = 0.5
+    v.MIC_TOTAL = 1.2
     v.start("idea")
     t0 = time.monotonic()
     assert wait_done(v) == "done"
     r = v.take()
     assert r[1] is None and r[2] == "麦克风不可用", r
     assert time.monotonic() - t0 < 4, "watchdog too slow"
-    assert spawned[0] == 2, spawned          # 1 次原把 + 1 次重开
+    assert spawned[0] == 3, spawned          # 底噪实测 1 + 主麦 1 + 重开 1
 
 
 def test_identity_and_available():

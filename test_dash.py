@@ -3712,7 +3712,8 @@ def test_vt_keys():
                  "test_cloud_silent", "test_connect_fail",
                  "test_connect_timeout", "test_bridge_die_and_respawn",
                  "test_keepalive_reuse", "test_stale_goodbye_respawn",
-                 "test_cancel", "test_identity_and_available",
+                 "test_cancel", "test_mic_stall",
+                 "test_identity_and_available",
                  "test_cli"):
         getattr(_tvt, name)()
     print("vt keys OK (tab/v/route/discard/digits/render/engine)")

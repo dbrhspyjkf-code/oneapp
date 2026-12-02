@@ -133,9 +133,9 @@ class Voice:
     STT_WAIT = 5.0                        # post-wait 二段等 stt
     VAD_TAIL = 1.2                        # 尾静音自动收音 (秒)
     VAD_MINB = 24000                      # 自动收音最少音频 (~0.75s)
-    MIC_STALL = 4.0                       # 零字节判麦死 (重开兜底耗尽后)
     MIC_RETRY_AT = 1.2                    # 零字节重开间隔 (秒)
     MIC_RESPAWNS = 3                      # 静音重开次数上限
+    MIC_TOTAL = 8.0                       # 静音总预算 (重开耗尽后再等这么久 → 不可用)
 
     def __init__(self, tag="app", mixer_apply=None, rec_max=60,
                  bridge_path=BRIDGE, identity_path=IDENTITY_PATH,
@@ -508,7 +508,7 @@ class Voice:
                         mic = self._spawn_mic()
                         mfd = mic.stdout.fileno()
                         prog_at = now
-                    elif now - prog_at > self.MIC_STALL + 4.0:
+                    elif now - prog_at > self.MIC_TOTAL:
                         self.err = "麦克风不可用"    # 重开也没救回来
                         vlog("mic stall %.1fs nb=%d — abort"
                              % (now - prog_at, nb))
