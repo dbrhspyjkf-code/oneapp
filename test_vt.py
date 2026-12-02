@@ -152,6 +152,8 @@ def make_voice(bridge_spawn, mic_spawn):
     v.STT_WAIT = 0.6
     v.VAD_TAIL = 0.4
     v.VAD_MINB = 8000                      # 3 帧响声即够 (真机 ~0.75s)
+    v.MIC_RETRY_AT = 99.0                  # 测试默认禁重开 (CM0 慢机会和喂
+    #                                        音时序打架; 只在 test_mic_stall 开)
     v._spawn_bridge = bridge_spawn
     v._spawn_mic = mic_spawn
     return v
@@ -340,13 +342,20 @@ def test_mic_stall():
         spawned[0] += 1                     # 不喂任何数据 (respawn 计数验证)
         return FakeProc()
     v = make_voice(counter_spawn(lambda: FakeBridge(), brs), dead_mic)
-    v.MIC_RETRY_AT = 0.3
+    v.CONNECT_WAIT = 0.5
+    v.STOP_WAIT = 0.8
+    v.STT_WAIT = 0.6
+    v.VAD_TAIL = 0.4
+    v.VAD_MINB = 8000                      # 3 帧响声即够 (真机 ~0.75s)
+    v.MIC_RETRY_AT = 0.3                   # 本测试专开重开 (make_voice 默认禁)
     v.MIC_RESPAWNS = 1
     v.MIC_TOTAL = 1.2
     v.start("idea")
     t0 = time.monotonic()
     assert wait_done(v) == "done"
     r = v.take()
+    if r is None or r[2] != "麦克风不可用":   # 慢机时序竞态: 倾倒实例日志
+        print("MIC_STALL DBG:", open(v.log_path).read()[-800:])
     assert r[1] is None and r[2] == "麦克风不可用", r
     assert time.monotonic() - t0 < 4, "watchdog too slow"
     assert spawned[0] == 3, spawned          # 底噪实测 1 + 主麦 1 + 重开 1
