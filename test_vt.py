@@ -191,9 +191,11 @@ def test_manual_stop():
     """收音中手动 stop → transcribing → stt."""
     brs = []
     v = make_voice(counter_spawn(lambda: FakeBridge(), brs),
-                   mic_spawn(loud=40, sil=4, interval=0.3))
+                   mic_spawn(loud=120, sil=4, interval=0.3))
     v.start("mu")
-    time.sleep(0.8)                  # 过静音前导, 已开口
+    time.sleep(1.0)                  # 过静音前导 (0.6s), 必在响声段中段
+                                     # (loud 至 2.4s — 自动收音要等尾静音,
+                                     # 不会抢跑; CM0 慢机同款安全)
     assert v.phase == "listening"
     v.stop()
     assert wait_done(v) == "done"
@@ -217,9 +219,10 @@ def test_cloud_silent():
     """流了音频但云端无 stt → 云端无响应 (免费链路抖动分类)."""
     brs = []
     v = make_voice(counter_spawn(lambda: FakeBridge(stt_on_stop=False), brs),
-                   mic_spawn(loud=8, sil=4, interval=0.3))
+                   mic_spawn(loud=30, sil=6, interval=0.3))
     v.start("idea")
-    time.sleep(0.8)                  # 过静音前导, 已流音频
+    time.sleep(1.8)                  # 过静音前导, 响声段已在读 (CM0 慢机
+                                     # worker ~0.2s/圈, 0.8s 不够读到响段)
     v.stop()
     assert wait_done(v) == "done"
     r = v.take()
