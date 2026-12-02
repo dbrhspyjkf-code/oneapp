@@ -44,6 +44,7 @@ import mail as mailmod
 import musrc
 import net as netmod
 import news_rss
+import vt
 
 W, H = 320, 170
 
@@ -898,77 +899,10 @@ VOICES_DIR = os.path.join(STATE_DIR, "voices")   # 语音想法 (本地 wav)
 # 驱动默认态=错误路由, 底噪 RMS 2767, 配置后 258; 每次录音前重置, 默认会漂)
 REC_DEV = "plughw:CARD=ES8389Audio,DEV=0"
 REC_MAX = 60                             # 秒, 自动截断 (arecord -d 自己停)
-# 数值控制必须 cset numid 直写 — 本机 sset 对全名报 "Unable to find simple
-# control", 短名靠模糊匹配时灵时不灵 (2026-11-14 "没声音"根因: Capture
-# Volume 漂回 50/-70dB 全零, sset 160 静默失败). numid 由驱动固定枚举顺序,
-# ES8389 同内核版本稳定. 录前 rec_mixer_apply 回读取证, 不符即拒录报项.
-# 条目: ("num", numid, 值) | ("str", 控制名, 值) — 枚举/开关 sset 名字可靠.
-REC_MIXER = [
-    ("str", "ADC MUX", "AMIC"),
-    ("str", "PGAL Select", "DifferentialL"),
-    ("str", "PGAR Select", "DifferentialR"),
-    ("num", 2, 160),                     # ADCL Capture Volume 0-255
-    ("num", 3, 160),                     # ADCR Capture Volume
-    ("num", 4, 6),                       # ADCL PGA Volume 0-14 ×3dB
-    ("num", 5, 6),                       # ADCR PGA Volume
-    ("num", 19, 0),                      # ADC2DAC Mixer Volume
-    ("str", "ADC Mixer DACL ADCL Mixer", "off"),   # 防 DAC→ADC 回环
-    ("str", "ADC Mixer DACR ADCR Mixer", "off"),
-]
-
-
-def rec_mixer_apply():
-    """应用录音 mixer 配置并逐项回读验证. → (ok, 失败项描述).
-
-    回读走 amixer contents 全表 (numid 与 name= 同行, enum 的 values= 是
-    索引需经 items 表映射成名字)."""
-    for kind, ident, v in REC_MIXER:
-        if kind == "num":
-            subprocess.run(["amixer", "-c", "1", "cset", "numid=%d" % ident,
-                            "--", str(v)],
-                           stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=4, check=False)
-        else:
-            subprocess.run(["amixer", "-c", "1", "sset", ident, v],
-                           stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=4, check=False)
-    try:
-        out = subprocess.run(["amixer", "-c", "1", "contents"],
-                             capture_output=True, text=True,
-                             timeout=6).stdout
-    except Exception:
-        return False, "amixer contents 回读失败"
-    vals, enum_items, name, numid = {}, {}, None, None
-    for ln in out.splitlines():
-        s = ln.strip()
-        if "name='" in s:
-            name = s.split("name='", 1)[1].rsplit("'", 1)[0]
-            numid = None
-            if s.startswith("numid="):
-                numid = int(s.split("numid=", 1)[1].split(",")[0])
-        elif s.startswith("; Item #") and name and "'" in s:
-            enum_items.setdefault(name, []).append(s.split("'")[1])
-        elif s.startswith(": values=") and name:
-            v0 = s[len(": values="):].strip()
-            vals[name] = v0
-            if numid is not None:
-                vals[numid] = v0
-    bad = []
-    for kind, ident, v in REC_MIXER:
-        if kind == "num":
-            cur = vals.get(ident)
-            ok = cur is not None                 and cur.split(",")[0][:1].isdigit()                 and float(cur.split(",")[0]) >= float(v)
-            label = "numid%d" % ident
-        else:
-            cur = vals.get(ident)
-            if cur and ident in enum_items and cur.split(",")[0][:1].isdigit():
-                idx = int(cur.split(",")[0])
-                cur = enum_items[ident][idx]                     if idx < len(enum_items[ident]) else cur
-            ok = cur is not None and cur.split(",")[0] == v
-            label = ident
-        if not ok:
-            bad.append("%s=%s≠%s" % (label, cur, v))
-    return (not bad), ";".join(bad)
+# 录音 mixer 单源收编 (2026-12-02 语音输入): REC_MIXER/rec_mixer_apply
+# 移入 vt.py (语音输入引擎同用一条 ES8389 防漂移链), 此处只留别名 —
+# 录音路径行为不变, 数值/原因注释看 vt.py.
+rec_mixer_apply = vt.rec_mixer_apply
 
 
 def trim_silence_head(path, thr=800, keep=0.3):
@@ -1510,6 +1444,10 @@ class App:
         self.watch = netmod.load_json_file(WATCH_FILE, WATCH_SEED)
         self.wx_loc = netmod.load_json_file(WX_LOC_FILE, None) or dict(WX_HOME)
         # 语音想法: 录音 (arecord) + 本地播放 (ffplay)
+        # 语音输入 (TAB; xiaozhi 云 ASR — vt.py 自包含引擎, 接入说明见 README)
+        self.vt = vt.Voice(tag="oneapp", mixer_apply=rec_mixer_apply)
+        self.vt_src = None                     # 当轮起点落点 (完成校验/离框丢弃)
+        self.vt_was_playing = False            # 收音前音乐在播 → 完成后恢复
         self.rec_proc = None                  # arecord 录音进程
         self.rec_started = 0.0
         self.rec_path = "/tmp/oneapp_rec.wav"
@@ -2122,6 +2060,7 @@ class App:
     # ── 每秒请求 (worker 按 TTL 去重) ──
     def poll(self):
         """按页取数: 只拉当前页所需, 页面切换即时响应不排队."""
+        self._vt_tick()                       # 语音输入: 离框取消 + 完成路由
         self.mu_tick()                        # 音乐连播: 任意页/离线都要走 (本地曲库)
         self.sched_sync_trigger()             # 日程待同步操作: 登录在线即发 (内部节流)
         if self.net.mode == "online":
@@ -4168,6 +4107,142 @@ class App:
         return {"ok": 0, "st": st}
 
     # ── 语音想法: 录音存本地 / 本地播放 ──
+    # ── 语音输入 (TAB 触发; 引擎=vt.py, 这里只做落点/路由/UI) ──
+    def _vt_target(self):
+        """当前输入态 → 语音落点 id (None=该处不可语音)."""
+        if self.in_input:
+            return "idea"
+        if self.fin_input:
+            return "fin"
+        if self.mu_input:
+            return "mu"
+        if self.page == 4 and self.ns_input in (1, 2):
+            return "ns%d" % self.ns_input
+        if self.tool == "mail" and self.mail_lv == "compose":
+            return "mail%d" % self.mail_cf
+        if self.tool == "sched" and self.sched_form is not None:
+            cur = self.sched_form.get("f")
+            if cur == SF_TEXT:
+                return "sched_text"
+            if cur == SF_LOC:
+                return "sched_loc"
+        if self.tool == "set":
+            if self.set_edit is not None:
+                return "setk"
+            if self.login is not None:
+                return "login%d" % self.login.get("field", 0)
+            if self.reg is not None:
+                return "reg%d" % self.reg.get("field", 0)
+        return None
+
+    def _vt_live(self, tgt):
+        """当轮落点是否仍在原输入态 (离框 → 收音取消/结果丢弃)."""
+        if tgt == "idea_new":
+            return self.page == 1 and not self.rec_proc
+        cur = self._vt_target()
+        if cur is None:
+            return False
+        for pre in ("ns", "mail", "sched", "login", "reg"):
+            if tgt.startswith(pre):
+                return cur.startswith(pre)
+        return cur == tgt
+
+    def _vt_append(self, tgt, txt):
+        """结果落框 (各框上限; 多轮空格拼接)."""
+        if tgt in ("idea", "idea_new"):
+            self.buf = ((self.buf + " " + txt).strip())[:120]
+            if tgt == "idea_new":
+                self.in_input = True       # 列表页说一条 → 开输入框预填
+        elif tgt == "fin":
+            self.buf = (self.buf + txt)[:16]
+        elif tgt == "mu":
+            self.mu_q = (self.mu_q + txt)[:40]
+        elif tgt in ("ns1", "ns2"):
+            self.buf = (self.buf + txt)[:200 if tgt == "ns2" else 20]
+        elif tgt.startswith("mail"):
+            i = int(tgt[4])
+            key = ("to", "subject", "body")[i]
+            self.mail_c[key] = (self.mail_c[key] + txt)[: (64, 64, 1000)[i]]
+        elif tgt == "sched_text":
+            self.sched_form["text"] = (self.sched_form["text"] + txt)[:40]
+        elif tgt == "sched_loc":
+            self.sched_form["loc"] = (self.sched_form["loc"] + txt)[:16]
+        elif tgt == "setk":
+            self.set_buf = (self.set_buf + txt)[:64]
+        elif tgt.startswith("login"):
+            i = int(tgt[5])
+            key = ("user", "pw")[i]
+            self.login[key] = (self.login[key] + txt)[: (16, 64)[i]]
+        elif tgt.startswith("reg"):
+            i = int(tgt[3])
+            key = ("name", "invite", "password")[i]
+            self.reg[key] = (self.reg[key] + txt)[: (16, 24, 64)[i]]
+
+    def vt_toggle(self):
+        """TAB 三态: 空闲=开收 / 聆听=收音转写 / 转写中=取消."""
+        if self.vt.phase in ("listening", "transcribing"):
+            self.vt.toggle()
+            return True
+        tgt = self._vt_target()
+        if tgt is None:
+            self.osd = ("此处不可语音", time.monotonic() + 1.5)
+            return True
+        if not self.vt.available():
+            self.osd = ("转写不可用 (缺桥接器/设备身份)",
+                        time.monotonic() + 2)
+            return True
+        self._vt_music_pause()
+        self.vt_src = tgt
+        self.vt.start(tgt)
+        return True
+
+    def vt_idea_say(self):
+        """想法列表页 v: 说一条 → 转写 → 开输入框预填 (三态同 TAB)."""
+        if self.vt.phase in ("listening", "transcribing"):
+            self.vt.toggle()
+            return True
+        if not self.vt.available():
+            self.osd = ("转写不可用 (缺桥接器/设备身份)",
+                        time.monotonic() + 2)
+            return True
+        self._vt_music_pause()
+        self.vt_src = "idea_new"
+        self.vt.start("idea_new")
+        return True
+
+    def _vt_music_pause(self):
+        """音乐播放中收音 = 扬声器串音 + CM0 解码抢 CPU (识别差主因)
+        → 自动暂停, 转写完恢复 (mu_pause_toggle 记位 -ss 续播)."""
+        self.vt_was_playing = False
+        if self.mu_proc and not self.mu_paused:
+            self.mu_pause_toggle()
+            self.vt_was_playing = True
+
+    def _vt_route(self, tgt, txt, err):
+        """完成轮: 结果落当轮起点框 (离框丢弃), err 走 OSD."""
+        if self.vt_was_playing:
+            self.mu_pause_toggle()         # 恢复音乐 (成败都恢复)
+            self.vt_was_playing = False
+        if err:
+            self.osd = (err, time.monotonic() + 2)
+            return
+        if not txt:
+            return
+        if not self._vt_live(tgt):
+            self.osd = ("语音已丢弃 (已离开输入框)", time.monotonic() + 2)
+            return
+        self._vt_append(tgt, txt)
+
+    def _vt_tick(self):
+        """poll 钩子: 离框自动取消收音 + 完成轮路由."""
+        if self.vt.phase == "listening" and self.vt_src \
+                and not self._vt_live(self.vt_src):
+            self.vt.cancel()
+            self.vt_src = None
+        r = self.vt.take()
+        if r:
+            self._vt_route(*r)
+
     def rec_toggle(self):
         """5/r: 开始或停止录音. 录完裁静音头 → voices/<id>.wav + ideas 索引."""
         if self.rec_proc:
@@ -4853,6 +4928,11 @@ class App:
                 self.dialog = None
             return True
 
+        # 语音输入 (一键两义中心化, 同丝印方向模式): 输入态 TAB =
+        # 开收/收音/取消 — 全框统一一条规则, 输入框分支无需各自处理
+        if k == pygame.K_TAB and self._silk_input_active():
+            return self.vt_toggle()
+
         if self.page == 3 and self.fin_input:
             # 添加自选股输入框 (想法页同款 IME 交互)
             if k == pygame.K_SLASH:
@@ -5180,6 +5260,8 @@ class App:
                 self.buf = ""
             elif k == pygame.K_r or k == pygame.K_5:    # 录音 (再按停止)
                 self.rec_toggle()
+            elif k == pygame.K_v:             # 说 → 转写 → 预填输入框
+                self.vt_idea_say()
             elif (k == pygame.K_d or k == pygame.K_7) and items:   # 删除
                 self.dialog = ("del", items[self.sel] if self.sel < len(items) else None)
             elif (k == pygame.K_8 or k in (pygame.K_RETURN,
@@ -7678,6 +7760,7 @@ class App:
             self.draw_tabs(surf)
         else:
             self.draw_exit_bar(surf, _ex)   # 退出条遮底栏 (主页退 dash)
+        self.draw_vt_chip(surf)               # 语音输入态 (聆听/转写中)
         self.draw_osd(surf)
         self.draw_dialog(surf)
 
@@ -7870,7 +7953,8 @@ class App:
                 ly += 14
 
         if not items:
-            textc(surf, "暂无想法 · n 文字 / 5 语音", BODY, dim, W // 2, 70)
+            textc(surf, "暂无想法 · n 文字 / v 说 / 5 语音",
+                       BODY, dim, W // 2, 70)
 
         # 录音卡 (第 4 卡槽): 红点闪烁 + 计时
         if self.rec_proc and not self.in_input:
@@ -7901,7 +7985,8 @@ class App:
             if int(time.monotonic() * 2) % 2 == 0:
                 cx = r.x + 40 + textw(shown, BODY) + 1
                 pygame.draw.rect(surf, acc, (cx, ty + 2, 7, 13))
-            text(surf, "/ 英 · Enter 存", 9, dim, (r.right - 8, ty + 3),
+            text(surf, "/ 英 · Enter 存 · TAB 说", 9, dim,
+                 (r.right - 8, ty + 3),
                  right=True)
 
         # 底部快捷键提示 (拼音候选条激活时让位; 左侧留 2 字符宽)
@@ -8384,7 +8469,7 @@ class App:
             if int(time.monotonic() * 2) % 2 == 0:
                 cx2 = r.x + 40 + textw(shown, BODY) + 1
                 pygame.draw.rect(surf, acc, (cx2, ty + 2, 7, 13))
-            text(surf, "Enter 存 · / 英 · Esc 退", 9, dim,
+            text(surf, "Enter 存 · / 英 · TAB 说 · Esc 退", 9, dim,
                  (r.right - 8, ty + 3), right=True)
             if not self.ime_bar(surf, 146):
                 pass
@@ -8912,7 +8997,7 @@ class App:
                     text(surf, tag, 10, acc, (lx, ty + 1))
                     lx += textw(tag, 10) + 6
                     raw = self.buf + self.ime_buf
-                    hint = "Enter 存 · / 中英 · Esc 退"
+                    hint = "Enter 存 · TAB 说 · Esc 退"
                 else:
                     raw = self.buf
                     hint = "Enter 下步 · Esc 退"
@@ -9432,7 +9517,8 @@ class App:
                  hi if self.mu_q or self.ime_buf else dim,
                  (r.x + 6 + textw(tag, 11) + 6, cy))
             if not self.ime_bar(surf, 97):
-                textc(surf, "拼音 · / 英 · Enter 搜", 10, dim, W // 2, 104)
+                textc(surf, "拼音 · / 英 · Enter 搜 · TAB 说", 10, dim,
+                      W // 2, 104)
             self.tool_foot(surf, ("Enter 搜", "Esc 退"))
             return
         if self.mu_busy:
@@ -9595,6 +9681,24 @@ class App:
         pygame.draw.rect(surf, self.card(0), r, border_radius=4)
         pygame.draw.rect(surf, self.th("border"), r, 1, border_radius=4)
         text(surf, self.osd[0], 11, self.th("hi"), (W - 12, 23), right=True)
+
+    def draw_vt_chip(self, surf):
+        """语音输入态小片 (右上, 同 OSD 带): 红点+计时 / 转写中."""
+        ph = self.vt.phase
+        if ph == "listening":
+            secs = int(time.monotonic() - self.vt.started)
+            s = "聆听 %d:%02d · TAB 收" % (secs // 60, secs % 60)
+        elif ph == "transcribing":
+            s = "转写中…"
+        else:
+            return
+        w = textw(s, 11) + 26
+        r = pygame.Rect(W - w - 4, 20, w, 18)
+        pygame.draw.rect(surf, self.card(0), r, border_radius=4)
+        pygame.draw.rect(surf, self.th("border"), r, 1, border_radius=4)
+        if ph == "listening" and int(time.monotonic() * 2) % 2 == 0:
+            pygame.draw.circle(surf, self.th("danger"), (r.x + 10, 29), 4)
+        text(surf, s, 11, self.th("hi"), (r.right - 8, 23), right=True)
 
     def draw_dialog(self, surf):
         if not self.dialog:
@@ -10004,6 +10108,7 @@ def main():
     app.mu_stop()                              # 音乐 ffplay
     if app.rec_proc:
         app.rec_stop()                         # 录音收尾保存
+    app.vt.close()                             # 语音输入: 收桥+麦
     netins.close()
     if fb:
         fb.close()

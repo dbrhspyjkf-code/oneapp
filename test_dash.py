@@ -3489,6 +3489,221 @@ def test_driver_sym():
     print("driver sym OK (official sym table/@/.:letters-punct/shiftcaps/fzxc)")
 
 
+def test_vt_keys():
+    """语音输入 (TAB/v): 中心拦截/落点路由/离框丢弃取消/数字不劫持/
+    多轮拼接/err OSD/渲染冒烟. 引擎本体在 test_vt.py (假桥/假麦)."""
+    import dash
+    import vt as vtmod
+
+    class FakeV:
+        """假引擎: 记录调用, 结果由测试直驱 _vt_route."""
+
+        def __init__(self):
+            self.phase = "idle"
+            self.started = 0.0
+            self.started_target = None
+            self.canceled = False
+            self.closed = False
+            self.result = None
+
+        def available(self):
+            return True
+
+        def start(self, tgt):
+            self.started_target = tgt
+            self.phase = "listening"
+            return True
+
+        def toggle(self):
+            self.phase = {"listening": "transcribing",
+                          "transcribing": "idle"}.get(self.phase,
+                                                      self.phase)
+            return self.phase
+
+        def cancel(self):
+            self.canceled = True
+            self.phase = "idle"
+
+        def close(self):
+            self.closed = True
+
+        def take(self):
+            r, self.result = self.result, None
+            return r
+
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    canvas = pygame.Surface((dash.W, dash.H))
+    app = dash.App(FakeNet())
+    fv = FakeV()
+    app.vt = fv
+
+    # TAB 中心拦截: 想法框 → target=idea, 再按=收音转写
+    app.page = 1
+    app.key(pygame.K_n, "n")
+    assert app.in_input
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "idea" and fv.phase == "listening"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.phase == "transcribing"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.phase == "idle"
+    # 路由: 文本落 buf, 多轮空格拼接
+    app._vt_route("idea", "你好 世界", None)
+    assert app.buf == "你好 世界"
+    app._vt_route("idea", "第二条", None)
+    assert app.buf == "你好 世界 第二条"
+    # err 走 OSD; 非法空文本无声
+    app._vt_route("idea", None, "云端无响应")
+    assert app.osd and app.osd[0] == "云端无响应"
+    # 离框丢弃: 输入态关掉后结果不落
+    app.in_input = False
+    app._vt_route("idea", "迟到的话", None)
+    assert app.buf == "你好 世界 第二条"
+    assert app.osd and "丢弃" in app.osd[0]
+    # 离框自动取消收音 (_vt_tick)
+    fv.phase = "listening"
+    fv.started_target = "idea"
+    app.vt_src = "idea"
+    app._vt_tick()
+    assert fv.canceled and app.vt_src is None
+    # 完成轮经 take() 路由
+    fv.result = ("idea", "轮询落地", None)
+    app.in_input = True
+    app._vt_tick()
+    assert app.buf.endswith("轮询落地")
+
+    # 自选股框: TAB 可用且数字 0 不被劫持 (语音不配数字框语义由 target 决定)
+    app.in_input = False                     # 退出想法输入态 (target 优先级)
+    app.page = 3
+    app.fin_input = True
+    fv.phase = "idle"                     # 上一框轮次收尾复位
+    app.buf = "sh6"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "fin"
+    app.ime_mode = False
+    app.key(pygame.K_0, "0")
+    assert app.buf == "sh60"                 # 0 仍是字符
+    app._vt_route("fin", "0519", None)
+    assert app.buf == "sh600519"
+    app.fin_input = False
+
+    # 音乐搜索框
+    app.page = 5
+    app.tool = "music"
+    app.mu_view = "search"
+    app.mu_input = True
+    fv.phase = "idle"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "mu"
+    app._vt_route("mu", "蔡琴 渡口", None)
+    assert app.mu_q == "蔡琴 渡口"
+    app.mu_input = False
+
+    # 新闻源地址相 (ns2) + 标题相 (ns1) 上限
+    app.page = 4
+    app.ns_input = 2
+    app.buf = "https://"
+    fv.phase = "idle"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "ns2"
+    app._vt_route("ns2", "x" * 250, None)
+    assert len(app.buf) == 200
+    fv.phase = "idle"
+    app.ns_input = 1
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "ns1"
+    app.ns_input = 0
+
+    # 邮件写信 body / 日程表单 text·loc / 登录 pw / 注册 invite
+    app.tool = "mail"
+    app.mail_lv = "compose"
+    app.mail_c = {"to": "", "subject": "", "body": ""}
+    app.mail_cf = 2
+    fv.phase = "idle"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "mail2"
+    app._vt_route("mail2", "正文内容", None)
+    assert app.mail_c["body"] == "正文内容"
+    app.tool = "sched"
+    app.sched_form = {"mode": "new", "kind": "remind", "text": "",
+                      "loc": "", "due": 0, "tend": 0, "f": dash.SF_TEXT,
+                      "dig": "", "fork_of": ""}
+    fv.phase = "idle"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "sched_text"
+    app._vt_route("sched_text", "提醒我开会", None)
+    assert app.sched_form["text"] == "提醒我开会"
+    app.sched_form["f"] = dash.SF_LOC
+    fv.phase = "idle"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "sched_loc"
+    app.tool = "set"
+    app.sched_form = None
+    app.login = {"user": "", "pw": "", "field": 1}
+    fv.phase = "idle"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "login1"
+    app._vt_route("login1", "pw0", None)
+    assert app.login["pw"] == "pw0"
+    app.login = None
+    app.reg = {"name": "", "invite": "", "password": "", "field": 1}
+    fv.phase = "idle"
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target == "reg1"
+    app.reg = None
+
+    # 非输入态 TAB 不劫持 (工具页 TAB 原语义=无)
+    fv.started_target = None
+    app.tool = None
+    app.page = 2
+    fv.phase = "listening"                   # 引擎相位原值
+    app.key(pygame.K_TAB, "\t")
+    assert fv.started_target is None and fv.phase == "listening"
+
+    # v 说: 列表页 → idea_new → 预填开框
+    app.page = 1
+    app.in_input = False
+    app.buf = ""
+    fv.phase = "idle"
+    app.key(pygame.K_v, "v")
+    assert fv.started_target == "idea_new" and fv.phase == "listening"
+    app._vt_route("idea_new", "语音想法", None)
+    assert app.in_input and app.buf == "语音想法"
+
+    # 渲染冒烟: 聆听/转写两种 chip + 输入行
+    fv.phase = "listening"
+    fv.started = _time.monotonic()
+    app.draw(canvas)
+    fv.phase = "transcribing"
+    app.draw(canvas)
+    fv.phase = "idle"
+
+    # 引擎可用性闸: unavailable → OSD 拦截
+    class NoV(FakeV):
+        def available(self):
+            return False
+    app.vt = NoV()
+    app.key(pygame.K_TAB, "\t")
+    assert app.osd and "转写不可用" in app.osd[0]
+
+    # 引擎 close (退出钩子同款)
+    app.vt = FakeV()
+    app.vt.close()
+    assert app.vt.closed
+
+    # vt.py 引擎本体回归 (假桥/假麦, ~30s)
+    import test_vt as _tvt
+    for name in ("test_vad_auto", "test_manual_stop", "test_no_speech",
+                 "test_cloud_silent", "test_connect_fail",
+                 "test_connect_timeout", "test_bridge_die_and_respawn",
+                 "test_keepalive_reuse", "test_stale_goodbye_respawn",
+                 "test_cancel", "test_identity_and_available",
+                 "test_cli"):
+        getattr(_tvt, name)()
+    print("vt keys OK (tab/v/route/discard/digits/render/engine)")
+
+
 def test_mail_compose():
     """写信/回复全流程: 英文直输三字段 → Enter 发送 → 成功清草稿 / 失败保留;
     回复预填 + In-Reply-To; IME 模式切换; 六层渲染冒烟."""
@@ -4671,6 +4886,7 @@ if __name__ == "__main__":
     test_tv_cloud()
     test_voice()
     test_ime()
+    test_vt_keys()
     test_mail_parse()
     test_mail_utf7()
     test_mail_accounts()

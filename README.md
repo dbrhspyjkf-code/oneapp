@@ -49,6 +49,32 @@ panel.py 方案); 有 bcm2835-codec-decode 时自动 H.264 硬解 (h264_v4l2m2m)
 `/` 中英) / 日期·时间 (`←→` 步进: 日期 ±1 天 · 时间 ±5 分; 或数字直输
 `MMDD` / `HHMM`, 时间 1-2 位 = 整点) / 行程再加 结束·地点。
 
+## 语音输入 (vt.py, TAB 键)
+
+任何输入框按 **TAB** = 开始收音 (xiaozhi 云 ASR) · 再按 = 收音转写 ·
+转写中再按 = 取消; 说完停顿 ~1.2s 自动收音。想法列表页 `v` = 说一条
+(转写完自动开输入框预填)。多轮说多段 = 空格拼进同一框; 中途离开输入框
+自动取消/丢弃。引擎 `vt.py` 自包含 (xiaozhi ws_bridge 桥接 + ES8389
+mixer 防漂移 + VAD 自动收音, 桥接器进程轮间保活 90s 空闲回收), 诊断日志
+`/tmp/zero_vt.log`。依赖设备上的
+`/usr/share/APPLaunch/share/xiaozhi/ws_bridge.py` (vendor 依赖齐) 与
+`~/.config/xiaozhi/sim_identity.env` (与 xiaozhi 主助手同 DEVICE_ID,
+不可同时说话)。音乐播放中收音会自动暂停、转写完自动恢复。
+
+**其他 app 接入** (三步):
+
+1. import (Python) 或 popen (任何语言):
+   `python3 vt.py --max 30 [--json]` — 阻塞一轮, stdout 出识别文本
+   (exit 0 / 失败写 stderr)。
+2. 自家输入态挂触发键 → `Voice(tag="app名").start(target)`, UI 帧
+   `take()` 轮询结果 (取消轮不出结果, phase: idle|listening|
+   transcribing|done)。
+3. 结果落自家草稿缓冲 (自带各框上限), 离框丢弃语义 app 侧自定。
+
+```bash
+python3 test_vt.py         # 引擎测试 (假桥/假麦, 离线)
+```
+
 ## 运行
 
 ```bash
