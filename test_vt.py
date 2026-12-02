@@ -280,10 +280,12 @@ def test_bridge_die_and_respawn():
 
 
 def test_keepalive_reuse():
-    """两轮成功只 spawn 一个桥 (轮间保活, 0 连接延迟)."""
+    """两轮成功只 spawn 一个桥 (轮间保活, 0 连接延迟); PSM 每轮 off→on."""
     brs = []
     v = make_voice(counter_spawn(lambda: FakeBridge(), brs),
                    mic_spawn(loud=6, sil=6, interval=0.08))
+    psm_log = []
+    v._psm_set = lambda on, vlog: psm_log.append(on)
     v.start("idea")
     assert wait_done(v) == "done"
     assert v.take()[1] == "你好 世界。"
@@ -292,6 +294,7 @@ def test_keepalive_reuse():
     assert v.take()[1] == "你好 世界。"
     assert len(brs) == 1, len(brs)
     assert brs[0].cmds_txt().count('"listen_start"') == 2
+    assert psm_log == [False, True, False, True], psm_log
 
 
 def test_stale_goodbye_respawn():

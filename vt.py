@@ -248,6 +248,18 @@ class Voice:
         self.cancel()
         self._br_kill()
 
+    # ── WiFi PSM (2026-12-02 破案: PSM 下流式 TCP 停摆 — 桥接器消费不动,
+    #   worker 阻塞, arecord XRUN 丢音 → 云端只拿到碎片 → 识别全废; 蓝牙
+    #   卡顿案同机制. launcher 免密窄 sudoers 同款命令, 无规则时降级跳过) ──
+    def _psm_set(self, on, vlog):
+        try:
+            r = subprocess.run(["sudo", "-n", "/usr/sbin/iw", "dev", "wlan0",
+                                "set", "power_save", "on" if on else "off"],
+                               capture_output=True, timeout=4)
+            vlog("psm %s rc=%d" % (on, r.returncode))
+        except Exception as e:
+            vlog("psm err: %r" % e)
+
     # ── 保活桥 ──
     def _br_kill(self):
         br, self._br, self._br_buf = self._br, None, b""
@@ -358,7 +370,8 @@ class Voice:
             except Exception as e:
                 vlog("mixer reset err: %r" % e)
                 ok = False
-            noise = _measure()
+            m = _measure()
+            noise = min(noise, m) if attempt > 1 else m
             vlog("mixer reset #%d noise-rms=%.0f" % (attempt, noise))
             if ok and noise <= 1200:
                 return noise
@@ -412,8 +425,10 @@ class Voice:
                 except Exception:
                     pass
 
+            self._psm_set(False, vlog)     # 上行流期间禁 WiFi 省电
             noise = self._mixer_noise(vlog)
-            vad_th = max(600.0, noise * 3.0)   # 自适应开口阈值 (净噪≈426→600)
+            vad_th = max(800.0, noise * 2.0)   # 自适应开口阈值 (×3+下限600
+                # 在底噪 1362 时给出 4087, 真语音 rms 1424 被吞 — 2026-12-02)
             send({"cmd": "listen_start"})
             mic = self._spawn_mic()
             mfd = mic.stdout.fileno()
@@ -439,7 +454,7 @@ class Voice:
                     break
                 r, _, _ = select.select([mfd], [], [], 0.1)
                 if r:
-                    chunk = os.read(mfd, 8192)
+                    chunk = os.read(mfd, 16384)
                     if chunk:
                         streamed = True
                         nb += len(chunk)
@@ -520,6 +535,7 @@ class Voice:
                         self._br_kill()
                         break
         finally:
+            self._psm_set(True, vlog)      # 轮末恢复省电 (launcher 语义)
             if mic is not None:
                 try:
                     mic.terminate()
