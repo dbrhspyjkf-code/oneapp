@@ -3679,6 +3679,20 @@ def test_vt_keys():
     app.draw(canvas)
     fv.phase = "idle"
 
+    # 录音中 (ES8389 单采集口) TAB/v 直接拒
+    fv2 = FakeV()
+    app.vt = fv2
+    app.page = 1
+    app.in_input = True
+    app.rec_proc = object()                  # 录音占着采集口
+    app.key(pygame.K_TAB, "\t")
+    assert fv2.started_target is None and app.osd and "录音中" in app.osd[0]
+    app.in_input = False
+    app.key(pygame.K_v, "v")
+    assert fv2.started_target is None
+    app.rec_proc = None
+    app.in_input = True                     # 还原下游可用性闸测试的前提
+
     # 引擎可用性闸: unavailable → OSD 拦截
     class NoV(FakeV):
         def available(self):

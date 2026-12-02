@@ -32,17 +32,12 @@ REC_DEV = "plughw:CARD=ES8389Audio,DEV=0"
 IDLE_REAP = 90.0                        # 桥空闲回收 (秒)
 
 
-def _pdeath_pre():
-    """Linux: 子进程随父死 (PR_SET_PDEATHSIG/SIGKILL), 防孤儿收音/桥."""
-    try:
-        import ctypes
-        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, 9)
-    except Exception:
-        pass
-
-
-_PROC_KW = ({"preexec_fn": _pdeath_pre}
-            if sys.platform.startswith("linux") else {})
+# 防孤儿不靠 PDEATHSIG (preexec_fn 在多线程进程里 fork 竞态: 子进程卡死
+# 在 exec 前 — 活着/零字节/不退出, 2026-12-02 用户 app 内两轮 nb=0 而单线
+# 程探针正常; 蓝牙音箱的 ffplay 仍用 PDEATHSIG 因播放无人读管道)。这里
+# 收音/桥都有 EOF 自退: 桥 stdin EOF → 自发 exit, arecord 写断管 → EPIPE 退。
+_PROC_KW = {"start_new_session": True} if sys.platform.startswith("linux") \
+    else {}
 _AUDIO_ENV = dict(os.environ,
                   XDG_RUNTIME_DIR=os.environ.get("XDG_RUNTIME_DIR",
                                                  "/run/user/1000"))
@@ -138,6 +133,7 @@ class Voice:
     STT_WAIT = 5.0                        # post-wait 二段等 stt
     VAD_TAIL = 1.2                        # 尾静音自动收音 (秒)
     VAD_MINB = 24000                      # 自动收音最少音频 (~0.75s)
+    MIC_STALL = 4.0                       # 零字节判麦死 (秒)
 
     def __init__(self, tag="app", mixer_apply=None, rec_max=60,
                  bridge_path=BRIDGE, identity_path=IDENTITY_PATH,
@@ -191,10 +187,14 @@ class Voice:
             stderr=subprocess.DEVNULL, **_PROC_KW)
 
     def _spawn_mic(self):
+        try:
+            err = open(self.log_path, "a")     # arecord 自述进诊断日志
+        except Exception:
+            err = subprocess.DEVNULL
         return subprocess.Popen(
             ["arecord", "-D", REC_DEV, "-f", "S16_LE",
              "-r", "16000", "-c", "1", "-t", "raw"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=err,
             env=_AUDIO_ENV, **_PROC_KW)
 
     # ── UI 线程接口 ──
@@ -434,6 +434,8 @@ class Voice:
             mfd = mic.stdout.fileno()
             stop_at = None
             sil_at = None                   # 尾静音起始
+            prog_at = time.monotonic()      # 上次 mic 字节推进时刻
+            prog_nb = 0
             vlog("connected, mic on (noise=%.0f th=%.0f)" % (noise, vad_th))
             while True:
                 now = time.monotonic()
@@ -482,6 +484,18 @@ class Voice:
                             pass
                         send({"cmd": "listen_stop"})
                         self.phase = "transcribing"
+                if nb == prog_nb:
+                    if now - prog_at > self.MIC_STALL:  # 零字节=麦死 (fork 竞态/
+                        self.err = "麦克风不可用"   # 设备占用等), 别干等
+                        vlog("mic stall %.1fs nb=%d — abort"
+                             % (now - prog_at, nb))
+                        try:
+                            mic.terminate()
+                        except Exception:
+                            pass
+                        break
+                else:
+                    prog_at, prog_nb = now, nb
                 # VAD 自动收音: 每轮循环必查 (不随音频块到达 — 流停顿/
                 # 积压时尾静音超时也要生效, 否则空转到 rec_max)
                 if speech and sil_at is not None and stop_at is None \

@@ -4183,6 +4183,9 @@ class App:
         if self.vt.phase in ("listening", "transcribing"):
             self.vt.toggle()
             return True
+        if self.rec_proc:
+            self.osd = ("录音中… 先停止再语音", time.monotonic() + 2)
+            return True
         tgt = self._vt_target()
         if tgt is None:
             self.osd = ("此处不可语音", time.monotonic() + 1.5)
@@ -4198,6 +4201,9 @@ class App:
 
     def vt_idea_say(self):
         """想法列表页 v: 说一条 → 转写 → 开输入框预填 (三态同 TAB)."""
+        if self.rec_proc:
+            self.osd = ("录音中… 先停止再语音", time.monotonic() + 2)
+            return True
         if self.vt.phase in ("listening", "transcribing"):
             self.vt.toggle()
             return True

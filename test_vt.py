@@ -330,6 +330,23 @@ def test_cancel():
     assert v.take() is None
 
 
+def test_mic_stall():
+    """麦 fork 后零字节 (多线程 preexec 竞态形态) → 看门狗 4s 内报 麦克风不可用."""
+    brs = []
+
+    def dead_mic():
+        p = FakeProc()                     # 不喂任何数据
+        return p
+    v = make_voice(counter_spawn(lambda: FakeBridge(), brs), dead_mic)
+    v.MIC_STALL = 0.8
+    v.start("idea")
+    t0 = time.monotonic()
+    assert wait_done(v) == "done"
+    r = v.take()
+    assert r[1] is None and r[2] == "麦克风不可用", r
+    assert time.monotonic() - t0 < 4, "watchdog too slow"
+
+
 def test_identity_and_available():
     """身份缺一项 / 桥文件缺 → 不可用."""
     d = tempfile.mkdtemp(prefix="vtt")
@@ -382,6 +399,7 @@ if __name__ == "__main__":
     test_keepalive_reuse()
     test_stale_goodbye_respawn()
     test_cancel()
+    test_mic_stall()
     test_identity_and_available()
     test_cli()
     print("ALL PASS %.1fs" % (time.monotonic() - t0))
