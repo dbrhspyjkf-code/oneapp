@@ -2241,17 +2241,21 @@ class App:
         self.ime_assoc = None
         self.ime_page = 0
 
-    def ime_commit(self, w):
-        """提交候选词/字 → 追加文本 + 出联想."""
+    def ime_commit(self, w, assoc_sel=False):
+        """提交候选词/字 → 追加文本 + 出联想.
+
+        assoc_sel=True = 联想态选词: 词首字与已上屏末字重复, 返回 tag="aword",
+        调用方须先剥末字再落词 (中|选中国 → 中国, 非 中中国)."""
         self.ime_buf = ""
         self.ime_cands = []
         self.ime_page = 0
         self.ime_assoc = ime.assoc(w[-1]) or None
-        return ("word", w)
+        return ("aword" if assoc_sel else "word", w)
 
     def ime_key(self, k, ch):
         """拼音 IME 键处理 (仅中文模式调用). 返回 None=已消化;
-        ("char", s)=文本追加; ("del", "")=删已提交末字符; ("submit",)=提交输入框.
+        ("char", s)=文本追加; ("del", "")=删已提交末字符; ("submit",)=提交输入框;
+        ("aword", w)=联想词 (剥已上屏末字再落词).
         键位: 字母=拼音 (设备 f/z/x/c 经 unicode 同样进串), 空格=首选,
         1-9=选候选, \u2191\u2193=翻页 (真方向键; 复用键事件带 unicode 不入此支),
         Backspace=缩串/删字, Enter=拼音串转 ASCII 直提."""
@@ -2276,14 +2280,15 @@ class App:
             self.ime_cands = ime.candidates(self.ime_buf)
             return None
         cands = self.ime_cands if self.ime_buf else (self.ime_assoc or [])
+        assoc_sel = not self.ime_buf          # 联想态 (词首字=已上屏末字)
         if ch and ch != "0" and ch.isdigit():
             i = self.ime_page * 8 + (int(ch) - 1)
             if cands and i < len(cands):
-                return self.ime_commit(cands[i])
+                return self.ime_commit(cands[i], assoc_sel)
             return ("char", ch)               # 无候选 → ASCII 直通
         if k == pygame.K_SPACE:
             if cands:
-                return self.ime_commit(cands[self.ime_page * 8])
+                return self.ime_commit(cands[self.ime_page * 8], assoc_sel)
             return ("char", " ")
         if k in (pygame.K_RETURN, pygame.K_KP_ENTER) and self.ime_buf:
             s = self.ime_buf
@@ -3643,6 +3648,10 @@ class App:
                         self.ime_clear()
                         self.mu_input = False
                         self._mu_search_start()
+                    elif tag == "aword":      # 联想词剥重复末字 (中|中国→中国)
+                        if self.mu_q and self.mu_q[-1] == val[:1]:
+                            self.mu_q = self.mu_q[:-1]
+                        self.mu_q = (self.mu_q + val)[:40]
                     else:                     # char/word
                         self.mu_q = (self.mu_q + val)[:40]
                     return True
@@ -4967,6 +4976,10 @@ class App:
                     self.ime_clear()
                     self.fin_input = False
                     self.fin_add_commit()
+                elif tag == "aword":          # 联想词剥重复末字 (中|中国→中国)
+                    if self.buf and self.buf[-1] == val[:1]:
+                        self.buf = self.buf[:-1]
+                    self.buf = (self.buf + val)[:16]
                 else:
                     self.buf = (self.buf + val)[:16]
                 return True
@@ -5007,6 +5020,10 @@ class App:
                 elif tag == "submit":
                     self.ime_clear()
                     self.news_feed_commit()
+                elif tag == "aword":          # 联想词剥重复末字 (中|中国→中国)
+                    if self.buf and self.buf[-1] == val[:1]:
+                        self.buf = self.buf[:-1]
+                    self.buf = (self.buf + val)[:20]
                 else:
                     self.buf = (self.buf + val)[:20]
                 return True
@@ -5063,6 +5080,10 @@ class App:
                 elif tag == "submit":
                     self.ime_clear()
                     self.submit_idea()
+                elif tag == "aword":          # 联想词剥重复末字 (中|中国→中国)
+                    if self.buf and self.buf[-1] == val[:1]:
+                        self.buf = self.buf[:-1]
+                    self.buf = (self.buf + val)[:120]
                 else:                         # char/word
                     self.buf = (self.buf + val)[:120]
                 return True
@@ -6418,6 +6439,10 @@ class App:
                     f[name] = f[name][:-1]
                 elif tag == "submit":
                     nxt()
+                elif tag == "aword":           # 联想词剥重复末字 (中|中国→中国)
+                    if f[name] and f[name][-1] == val[:1]:
+                        f[name] = f[name][:-1]
+                    f[name] = (f[name] + val)[:cap]
                 else:                          # char / word
                     f[name] = (f[name] + val)[:cap]
             elif k == pygame.K_BACKSPACE:
@@ -7100,6 +7125,10 @@ class App:
             elif tag == "submit":
                 self.ime_clear()
                 self.mail_compose_next()
+            elif tag == "aword":               # 联想词剥重复末字 (中|中国→中国)
+                if self.mail_c[f] and self.mail_c[f][-1] == val[:1]:
+                    self.mail_c[f] = self.mail_c[f][:-1]
+                self.mail_c[f] = (self.mail_c[f] + val)[:caps[self.mail_cf]]
             else:                              # char/word
                 self.mail_c[f] = (self.mail_c[f] + val)[:caps[self.mail_cf]]
             return True

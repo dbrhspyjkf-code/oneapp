@@ -1613,8 +1613,21 @@ def test_ime():
     app.key(pygame.K_SPACE, " ")              # 空格 = 首选
     assert app.mu_q == "你好" and not app.ime_buf
     assert app.ime_assoc                      # 联想出词
+    sel = app.ime_assoc[1]                    # "2" = 第 2 个联想词
     app.key(pygame.K_2, "2")
-    assert app.mu_q.startswith("你好") and len(app.mu_q) > 2
+    exp = ("你" + sel) if sel[:1] == "好" else ("你好" + sel)
+    assert app.mu_q == exp, (app.mu_q, exp)   # 联想剥重复末字 (修复前 无剥字)
+    # 回归: 中|选联想中国 → 中国 (修复前 = 中中国)
+    app.ime_mode = True
+    app.ime_clear()
+    app.mu_q = ""
+    for c in "zhong":
+        app.key(getattr(pygame, "K_" + c), c)
+    app.key(pygame.K_1, "1")                  # 首选 中
+    assert app.mu_q == "中", app.mu_q
+    assert app.ime_assoc and "中国" in app.ime_assoc, app.ime_assoc
+    app.key(pygame.K_1, "1")                  # 选联想 中国 → 剥重复末字
+    assert app.mu_q == "中国", app.mu_q       # 修复前 = 中中国
     # 拼音串 Enter = ASCII 直提 (英文歌名场景)
     app.ime_clear()
     for c in "cai":
