@@ -9,6 +9,7 @@ pygame 直写 /dev/fb_lcd + 裸 evdev 键盘 (与 sudokuzero 同款基建);
   汇率 open.er-api.com · 彩票 双色球 cwl.gov.cn / 大乐透 500.com · 新股 东方财富
   电台 内置站台直连流 · 音乐 QQ/网易云 直连 (musrc.py) + 本地曲库
   歌词 LRCLIB + 网易兜底 (musrc.lrc_fetch)
+  工具卡 堆塔 (stack.py, 玩法同 car-dash games/stack; 纯本地无数据源)
 
 键位:  1-5 切页   Z/C/F/X(丝印←→↑↓,非输入态) 翻页   t 换主题(仅主页)
        Fn+S/Fn+D 音量±  Fn+A 静音        主页长按 Esc 1s 退出
@@ -44,6 +45,7 @@ import mail as mailmod
 import musrc
 import net as netmod
 import news_rss
+import stack as stackmod
 import vt
 
 W, H = 320, 170
@@ -817,10 +819,13 @@ NEWS_FEEDS_MAX = 16                     # 源数上限 (并发抓取时长可控
 #    光标, Enter 打开, 数字直开, Esc 子应用返回网格) ──
 TOOL_APPS = [("fx", "汇率"), ("unit", "换算"),
              ("cal", "万年历"), ("lot", "彩票"), ("timer", "计时器"),
-             ("music", "音乐"), ("tv", "电视"),
-             ("sched", "日程"), ("set", "设置")]   # 日程=8 设置=9 (2026-11-16 定版: 设置挪日程后)
+             ("music", "音乐"), ("tv", "电视"), ("stack", "堆塔"),
+             ("sched", "日程"), ("set", "设置")]   # 堆塔=8 日程=9 设置=0
+# (堆塔 2026-12-03 按「设置的左左」放电视与日程之间: 音乐/电视/堆塔 三卡
+#  相邻, 日程/设置 收尾; 满额 10 卡 2×5 网格, 第 10 卡占 0 键)
 # 邮件不在工具网格 (2026-11-16 用户定版): 主页底栏 9 邮件 直达
 TOOL_GRID = 5                            # 每行卡片数
+STACK_BEST_FILE = os.path.join(STATE_DIR, "stack.json")   # 堆塔: 最高分/音效开关
 MAIL_BODY_ROWS = 5                       # 邮件详情每屏正文行数 (13px, 用户定版原生字号)
 SETTINGS_FILE = os.path.join(STATE_DIR, "settings.json")   # 设置: API KEY + 主页卡片显隐
 SETTINGS_FILE = os.path.join(STATE_DIR, "settings.json")   # 设置: API KEY + 主页卡片显隐
@@ -1338,6 +1343,133 @@ def gen_beep(path="/tmp/dz_beep.wav"):
         return False
 
 
+# ── 堆塔音效: 纯 Python 合成 16k 立体声 wav → pygame.mixer.Sound 进程内播
+#    (设备实测: 与常驻 pacat 流同级, 比逐次起 paplay 早 ~220ms — 放置音要跟手;
+#    ffplay 冷启动 ~5s 于 CM0 当不了游戏音效). 无 mixer 时回落逐次 paplay.
+#    音高设计同 car-dash games/stack: 放置音随层数阶梯上升 (每 12 层回卷),
+#    完美 = 高八度双音, 回宽 = 三连音, 掉落 = 锯齿下滑, 新纪录 = 上行琶音. ──
+_st_wav = {}                              # (kind, step) → wav 字节 / ("path",)+key → 路径
+_st_wav_lock = threading.Lock()
+_st_snd = {}                              # (kind, step) → pygame.mixer.Sound
+_ST_SR = 16000
+
+
+def _st_wave(shape, ph):
+    """单位振荡器 (ph=相位 0..1): 三角 / 锯齿 / 正弦."""
+    if shape == "tri":
+        return 1.0 - 4.0 * abs(ph - 0.5)
+    if shape == "saw":
+        return 2.0 * ph - 1.0
+    return math.sin(2 * math.pi * ph)
+
+
+def _st_tone(segs):
+    """segs=[(起秒, 时长, f0, f1|None 滑到, 波形, 音量)] 叠加 → wav 字节; 频率
+    滑动按相位积分 (指数滑), 短包络起振 + 幂衰减 (无爆音)."""
+    import array
+    import wave
+    total = max(st + d for st, d, *_ in segs)
+    n = int(_ST_SR * (total + 0.02))
+    a = array.array("h", bytes(n * 4))
+    for st, dur, f0, f1, shape, v in segs:
+        m = int(_ST_SR * dur)
+        k = math.log(f1 / f0) / dur if f1 else 0.0
+        i0 = int(_ST_SR * st)
+        for i in range(m):
+            t = i / _ST_SR
+            ph = (f0 * (math.exp(k * t) - 1.0) / k) if k else f0 * t
+            env = min(1.0, i / (_ST_SR * 0.004)) * (1.0 - i / m) ** 1.5
+            s = int(32767 * v * env * _st_wave(shape, ph % 1.0))
+            j = (i0 + i) * 2
+            a[j] = max(-32768, min(32767, a[j] + s))
+            a[j + 1] = a[j]
+    buf = io.BytesIO()
+    w = wave.open(buf, "wb")
+    w.setnchannels(2)
+    w.setsampwidth(2)
+    w.setframerate(_ST_SR)
+    w.writeframes(a.tobytes())
+    w.close()
+    return buf.getvalue()
+
+
+def stack_pcm(kind, score=0):
+    """音效 wav 字节 (按 种类+音高档 缓存); 未知种类/合成失败 → None (静音不
+    报错). 进卡时 _st_prewarm 后台预生成, 放下方块那一帧不卡."""
+    step = (max(int(score), 1) - 1) % 12
+    f = 260 + step * 34
+    if kind == "place":
+        key, segs = ("place", step), [(0, 0.10, f, None, "tri", 0.30)]
+    elif kind == "perfect":
+        key, segs = ("perfect", step), [
+            (0, 0.14, f * 2, None, "tri", 0.26),
+            (0, 0.14, f * 3, None, "sine", 0.13)]
+    elif kind == "grow":
+        key, segs = ("grow", step), [
+            (0, 0.09, f * 2, None, "tri", 0.24),
+            (0.07, 0.09, f * 2.5, None, "tri", 0.24),
+            (0.14, 0.16, f * 3, None, "tri", 0.28)]
+    elif kind == "miss":
+        key, segs = ("miss", 0), [(0, 0.42, 320, 70, "saw", 0.30)]
+    elif kind == "record":
+        key, segs = ("record", 0), [
+            (0, 0.10, 660, None, "tri", 0.28),
+            (0.10, 0.10, 830, None, "tri", 0.28),
+            (0.20, 0.22, 990, None, "tri", 0.32)]
+    elif kind == "start":
+        key, segs = ("start", 0), [(0, 0.08, 440, 660, "sine", 0.26)]
+    else:
+        return None
+    with _st_wav_lock:
+        data = _st_wav.get(key)
+        if data is None:
+            try:
+                data = _st_tone(segs)
+            except Exception:
+                data = b""
+            _st_wav[key] = data
+        return data or None
+
+
+def stack_sound(kind, score=0):
+    """pygame.mixer.Sound (进程内播放, 按档缓存); 无 mixer/失败 → None."""
+    if pygame.mixer.get_init() is None:
+        return None
+    key = (kind, (max(int(score), 1) - 1) % 12)
+    snd = _st_snd.get(key)
+    if snd is None:
+        data = stack_pcm(kind, score)
+        if not data:
+            return None
+        try:
+            snd = pygame.mixer.Sound(io.BytesIO(data))
+        except Exception:
+            return None
+        _st_snd[key] = snd
+    return snd
+
+
+def stack_wav(kind, score=0):
+    """音效 wav 路径 (无 mixer 时回落 paplay 用; 失败 → None)."""
+    data = stack_pcm(kind, score)
+    if not data:
+        return None
+    key = ("path", kind, (max(int(score), 1) - 1) % 12)
+    with _st_wav_lock:
+        p = _st_wav.get(key)
+        if p and os.path.exists(p):
+            return p
+        try:
+            p = os.path.join(tempfile.gettempdir(),
+                             "oneapp_stack_%s%d.wav" % key[1:])
+            with open(p, "wb") as fh:
+                fh.write(data)
+        except Exception:
+            return None
+        _st_wav[key] = p
+        return p
+
+
 # ── 日程表单: 日期/时间字段 (←→ 步进 + 数字直输; 纯函数可测) ──
 _WK = "一二三四五六日"
 
@@ -1522,6 +1654,12 @@ class App:
         self.tm_done = False
         self.tm_end = 0.0                     # monotonic 结束时刻
         self.beep_proc = None
+        # 堆塔 (工具第 8 卡; 逻辑/几何 stack.py, 最高分+音效开关 stack.json)
+        _sb = netmod.load_json_file(STACK_BEST_FILE, {})
+        self.st = stackmod.Game(
+            best=_sb.get("best", 0) if isinstance(_sb, dict) else 0,
+            sound=bool(_sb.get("snd", True)) if isinstance(_sb, dict) else True)
+        self._st_at = None                   # 上次堆塔步进时刻 (monotonic)
         # 音乐 (本地曲库; QQ/网易直连)
         self.mu_view = "src"                  # src 源选择 | list 本地列表 | play 播放
         self.mu_src = "local"
@@ -4906,8 +5044,9 @@ class App:
                                             or self.login is not None))
                 or (self.tool == "sched" and self.sched_form is not None))
 
-    def key(self, k, ch=""):
+    def key(self, k, ch="", ts=0.0):
         # 丝印方向 (非输入态): F/X/Z/C = ↑↓←→ (fn+ 同效, 输入态保持字母)
+        # ts = evdev 按键时间戳 (CLOCK_REALTIME 秒, 0=未知): 堆塔回溯用
         if k in (pygame.K_f, pygame.K_x, pygame.K_z, pygame.K_c) \
                 and not self._silk_input_active():
             k = {pygame.K_f: pygame.K_UP, pygame.K_x: pygame.K_DOWN,
@@ -5149,7 +5288,7 @@ class App:
                 else:
                     self.tool_close()
                 return True
-            self.tool_key(k, ch)
+            self.tool_key(k, ch, ts)
             return True
 
         # 各页动作键占用: 想法(4新增/5录音/7删除/8播放语音)
@@ -6024,6 +6163,10 @@ class App:
             self.kv_pull("tv_fav")            # 电视收藏云端拉取 (电台同款兜底)
         if tid == "sched":
             self.sched_refresh(False)         # 进卡拉取 (TTL 300s 节流)
+        if tid == "stack":
+            self.st.enter()                   # 残局不续 → 标题态
+            self._st_at = time.monotonic()
+            threading.Thread(target=self._st_prewarm, daemon=True).start()
 
     def tool_grid_key(self, k):
         """入口网格: 方向键移光标 / 数字 1-9,0 直开 / Enter 打开."""
@@ -6061,7 +6204,7 @@ class App:
             text(surf, lab, 12, self.th("soft"), (hx, 151))
             hx += textw(lab, 12) + textw("我", 12)
 
-    def tool_key(self, k, ch):
+    def tool_key(self, k, ch, ts=0.0):
         t = self.tool
         if t in ("fx", "unit"):
             return self.cv_key(k, ch, t == "fx")
@@ -6077,6 +6220,8 @@ class App:
             return self.mail_key(k, ch)
         if t == "tv":
             return self.tv_key(k)
+        if t == "stack":
+            return self.stack_key(k, ts)
         if t == "sched":
             return self.sched_key(k, ch)
         if t == "set":
@@ -7625,6 +7770,113 @@ class App:
         except Exception:
             pass
 
+    # ── 工具·堆塔 (逻辑/几何在 stack.py, 玩法参考 car-dash games/stack) ──
+    STACK_TOP, STACK_BOT = 22, 148       # 场景区: 上方信息带 / 下方工具底栏之间
+    STACK_S = 18.0                       # 比例: 每世界单位的屏幕像素
+    STACK_CY = 64.0                      # 塔顶滑块中心在场景内的 y (场景坐标)
+    STACK_FPS = 30                       # 堆塔滑块/碎块在动时的主循环帧率 (其余 10fps)
+
+    def stack_key(self, k, ch="", ts=0.0):
+        """Enter/空格 放下 (标题/结束态 = 开局) · R 重开 · M 音效开关.
+        ts = evdev 按键时间戳 (栈里 Game.press 回溯到按下瞬间的位置)."""
+        g = self.st
+        if k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            g.press(ts)
+        elif k == pygame.K_r:
+            g.start()
+        elif k == pygame.K_m:
+            g.sound = not g.sound
+            self._stack_save()
+            self.osd = ("音效 开" if g.sound else "音效 关",
+                        time.monotonic() + 1.2)
+        self._stack_drain()
+        return True
+
+    def frame(self):
+        """主循环每帧调用: 堆塔按真实时间步进 (其他工具空转)."""
+        if self.tool == "stack":
+            mo = time.monotonic()
+            self.st.step(mo - self._st_at if self._st_at else 0.0, time.time())
+            self._st_at = mo
+            self._stack_drain()
+
+    def fps_target(self):
+        """主循环帧率: 堆塔有东西在动 (滑块/碎块) 才 30fps, 其余一律 10fps
+        (标题/结算静止页不白烧 CPU)."""
+        if self.tool == "stack" and (self.st.state == "play" or self.st.pieces):
+            return self.STACK_FPS
+        return 10
+
+    def _stack_drain(self):
+        """消费游戏事件: 播音 + 结束落盘最高分."""
+        g = self.st
+        for ev in g.take_events():
+            if ev == "miss":
+                self._stack_save()
+                self._stack_snd("miss")
+                if g.record:
+                    self._stack_snd("record", delay=0.5)
+            else:
+                self._stack_snd(ev)
+
+    def _stack_save(self):
+        try:
+            netmod.save_json_file(STACK_BEST_FILE,
+                                  {"best": self.st.best, "snd": self.st.sound})
+        except Exception:
+            pass
+
+    def _stack_snd(self, kind, delay=0.0):
+        if not self.st.sound:
+            return
+        threading.Thread(target=self._stack_play,
+                         args=(kind, self.st.score, delay),
+                         daemon=True).start()
+
+    def _stack_play(self, kind, score, delay=0.0):
+        """音效线程 (不占主循环帧): pygame.mixer 进程内播 (设备实测比逐次起
+        paplay 早 ~220ms); 无 mixer (Mac 预览 venv 等) 回落 paplay → ffplay."""
+        if delay:
+            time.sleep(delay)
+        snd = stack_sound(kind, score)
+        if snd is not None:
+            try:
+                snd.play()
+                return
+            except Exception:
+                pass
+        p = stack_wav(kind, score)
+        if not p:
+            return
+        try:
+            # 设备 paplay 只有 --latency=BYTES (无 -msec 变体): 2560B = 16k
+            # 立体声 s16 的 40ms
+            subprocess.run(["paplay", "--latency=2560", p], check=False,
+                           timeout=3, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, env=_AUDIO_ENV)
+        except FileNotFoundError:          # Mac 预览无 paplay → ffplay (慢但能响)
+            try:
+                subprocess.run(["ffplay", "-nodisp", "-autoexit",
+                                "-loglevel", "quiet", p], check=False,
+                               timeout=6, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, env=_AUDIO_ENV)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    @staticmethod
+    def _st_prewarm():
+        """进卡后台预合成全部音效 (放置音 12 档 + 完美/回宽/掉落/纪录; CM0
+        每个 ~30ms, 之间让出主线程)."""
+        for kind in ("start", "miss", "record"):
+            stack_sound(kind, 1) or stack_wav(kind, 1)
+            time.sleep(0.02)
+        for sc in range(1, 13):
+            for kind in ("place", "perfect", "grow"):
+                stack_sound(kind, sc) or stack_wav(kind, sc)
+                time.sleep(0.02)
+
     # ── 播放器 (TAB5 app_player 移植: HA media_player 遥控, 本机不出声) ──
     def _cal_ym(self):
         if self.cal_ym is None:
@@ -9086,7 +9338,7 @@ class App:
          "cal": self.draw_cal_app, "lot": self.draw_lot,
          "timer": self.draw_timer, "music": self.draw_mu,
          "mail": self.draw_mail, "tv": self.draw_tv,
-         "set": self.draw_set,
+         "set": self.draw_set, "stack": self.draw_stack,
          "sched": self.draw_sched}[self.tool](surf)
 
     def draw_tools(self, surf):
@@ -9413,6 +9665,143 @@ class App:
             text(surf, str(i + 1), 7, acc, (r.x + 2, r.y + 1))
             textc(surf, "%d分" % mn, 9, acc if on else soft, r.centerx, r.y + 2)
         self.tool_foot(surf, ("Enter 播/停", "r 重置", "←→ ±1分", "↑↓ ±10s"))
+
+    # ── 工具·堆塔 (场景: 等距投影直画 320×126, 棱线 aalines 抗锯齿 — 2× 超采样
+    #    +smoothscale 在 CM0 实测 19ms/帧, 直画约一半) ──
+    def _stack_bg(self):
+        """场景背景 (按主题缓存): hero 掺 accent 35% → hero → track 三段竖向
+        渐变 (car-dash 堆塔三段渐变同款氛围)."""
+        if getattr(self, "_st_bg_key", None) != self.theme_idx:
+            w, h = W, self.STACK_BOT - self.STACK_TOP
+            bg = pygame.Surface((w, h))
+            c0 = stackmod.mix(self.th("hero"), self.th("accent"), 0.35)
+            c1, c2 = self.th("hero"), self.th("track")
+            for yy in range(h):
+                f = yy / float(h - 1)
+                c = (stackmod.mix(c0, c1, f / 0.5) if f < 0.5
+                     else stackmod.mix(c1, c2, (f - 0.5) / 0.5))
+                bg.fill(c, (0, yy, w, 1))
+            self._st_bg, self._st_bg_key = bg, self.theme_idx
+        return self._st_bg
+
+    @staticmethod
+    def _stack_box(surf, x, y, z, w, d, cols, s, cx, cy, cam):
+        """画一个等距长方体: 顶/左/右三面填充 + 棱线抗锯齿描边 (外轮廓六边形
+        + 顶/侧两交界 + 前棱)."""
+        P = stackmod.proj
+        top, left, right = stackmod.box_faces(x, y, z, w, d)
+        polys = [[P(a, b, c, s, cx, cy, cam) for a, b, c in q]
+                 for q in (top, left, right)]
+        for poly, col in zip(polys, cols):
+            pygame.draw.polygon(surf, col, poly)
+        edge = tuple(int(c * 0.45) for c in cols[2])
+        A, B, C, D = polys[0]                 # 顶面四点: 顶 / 右 / 底 / 左
+        pygame.draw.aalines(surf, edge, True,
+                            [A, B, polys[2][2], polys[2][3], polys[1][3], D])
+        pygame.draw.aaline(surf, edge, B, C)  # 顶 / 右面 交界
+        pygame.draw.aaline(surf, edge, C, D)  # 顶 / 左面 交界
+        pygame.draw.aaline(surf, edge, C, polys[2][3])   # 前棱 (左右面交界)
+
+    def _stack_scene(self):
+        """场景面 (320×场景高): 背景 → 星点 → 塔 (自下而上) → 碎块 → 滑块 →
+        完美特效. 碎块永远在塔的 +x/+z 侧 (滑块只朝正向走), 故塔后画即在前."""
+        g = self.st
+        w, h = W, self.STACK_BOT - self.STACK_TOP
+        s = self.STACK_S
+        cx, cy = w // 2, self.STACK_CY
+        cam = g.cam
+        if getattr(self, "_st_out", None) is None:
+            self._st_out = pygame.Surface((w, h))
+            self._st_stars = [((i * 83 + (i * i * 7) % 29) % w,
+                               (i * 47 + (i * 13) % 31) % h,
+                               2 if i % 5 == 0 else 1) for i in range(40)]
+        sc = self._st_out
+        sc.blit(self._stack_bg(), (0, 0))
+        if sum(self.th("hero")) / 3.0 < 128:      # 星点: 暗主题提亮 / 亮主题压暗
+            scol = stackmod.mix(self.th("hero"), (255, 255, 255), 0.30)
+        else:
+            scol = stackmod.mix(self.th("hero"), self.th("hi"), 0.25)
+        dy = int(stackmod.ISO_UP * s * cam * 0.45)   # 相机升 → 星点缓沉 (视差)
+        for x, y, r in self._st_stars:
+            sc.fill(scol, (x, (y + dy) % h, r, r))
+        hue = stackmod.hue_of(self.th("accent"))
+        n = len(g.layers)
+        for i in range(max(0, n - 14), n):
+            L = g.layers[i]
+            self._stack_box(sc, L["x"], i + 0.5, L["z"], L["w"], L["d"],
+                            stackmod.layer_rgb(hue, i,
+                                               g.flash if i == n - 1 else 0.0),
+                            s, cx, cy, cam)
+        for p in g.pieces:
+            self._stack_box(sc, p["x"], p["y"], p["z"], p["w"], p["d"],
+                            stackmod.layer_rgb(hue, p["i"]), s, cx, cy, cam)
+        mv = g.mover()
+        if mv:
+            self._stack_box(sc, mv[0], mv[1], mv[2], mv[3], mv[4],
+                            stackmod.layer_rgb(hue, n), s, cx, cy, cam)
+        ring = g.ring
+        if ring is not None:                  # 完美扩散环: 顶面平面内的圆 = 等距椭圆
+            u = ring["t"] / stackmod.RING_T
+            rad = ring["r"] * (1.0 + 1.8 * u)
+            px, py = stackmod.proj(ring["x"], ring["y"], ring["z"], s, cx, cy, cam)
+            rx, ry = stackmod.ISO_X * s * rad, stackmod.ISO_Y * s * rad
+            rw, rh = int(rx * 2) + 6, int(ry * 2) + 6
+            tmp = pygame.Surface((rw, rh), pygame.SRCALPHA)
+            a = int(230 * (1 - u) ** 2)
+            for k, aa in ((0, a), (1, a * 2 // 3)):    # 主环 + 内圈渐淡
+                pts = [(rw / 2.0 + (rx - k) * math.cos(i * math.pi / 16),
+                        rh / 2.0 + (ry - k) * math.sin(i * math.pi / 16))
+                       for i in range(32)]
+                pygame.draw.aalines(tmp, (255, 255, 255, aa), True, pts)
+            sc.blit(tmp, (int(px) - rw // 2, int(py) - rh // 2))
+        for sp in g.sparks:                   # 完美火花: 缩小到没 (无 alpha 路径)
+            px, py = stackmod.proj(sp["x"], sp["y"], sp["z"], s, cx, cy, cam)
+            r = max(1, int(2.4 * (1.0 - sp["t"] / stackmod.SPARK_T)))
+            sc.fill((255, 250, 220), (int(px) - r // 2, int(py) - r // 2, r, r))
+        return sc
+
+    def _stack_card(self, surf, r, acc):
+        pygame.draw.rect(surf, self.card(0), r, border_radius=6)
+        pygame.draw.rect(surf, acc, r, 2, border_radius=6)
+
+    def draw_stack(self, surf):
+        g = self.st
+        acc, hi, soft, dim = (self.th("accent"), self.th("hi"),
+                              self.th("soft"), self.th("dim"))
+        surf.blit(self._stack_scene(), (0, self.STACK_TOP))
+        # 信息带: 标题 / 分数 (居中大字) / 连击 / 最佳
+        text(surf, "堆塔", 13, hi, (6, 3))
+        textc(surf, str(g.score), 20, hi if g.state != "title" else dim,
+              W // 2, 0)
+        text(surf, "最佳 %d" % g.best, 10, dim, (W - 6, 5), right=True)
+        if g.streak >= 2 and g.state == "play":
+            text(surf, "连击 %d" % g.streak, 11, acc,
+                 (W // 2 - textw(str(g.score), 20) // 2 - 10, 5), right=True)
+        # 标题 / 结算面板 (结束 0.45s 后再出, 先看方块掉下去); 标题面板偏上,
+        # 示例塔的下半截露在面板下
+        r = pygame.Rect(84, 28, 152, 64)
+        if g.state == "title":
+            self._stack_card(surf, r, acc)
+            textc(surf, "堆塔", 20, hi, W // 2, r.y + 5)
+            textc(surf, "对齐放下 · 越准塔越宽", 11, soft, W // 2, r.y + 32)
+            textc(surf, "Enter / 空格 开始", 12, acc, W // 2, r.y + 46)
+        elif g.state == "over" and g.t - g.over_t >= 0.45:
+            r = pygame.Rect(84, 44, 152, 84)
+            self._stack_card(surf, r, acc)
+            textc(surf, "游戏结束", 18, hi, W // 2, r.y + 8)
+            textc(surf, "本次 %d · 最佳 %d" % (g.score, g.best), 13, soft,
+                  W // 2, r.y + 36)
+            if g.record:
+                textc(surf, "新纪录!", 13, acc, W // 2, r.y + 56)
+            else:
+                textc(surf, "Enter 重开", 12, soft, W // 2, r.y + 56)
+        # 底栏
+        snd = "M 音效:开" if g.sound else "M 音效:关"
+        labs = (("Enter 开始", snd) if g.state == "title" else
+                ("Enter/空格 放下", "R 重开", snd) if g.state == "play" else
+                ("Enter 重开", snd))
+        self.tool_foot(surf, labs)
+        text(surf, "Esc 退出", 13, acc, (W - 6, 150), right=True)
 
     # ── 工具·音乐 (左 文本/进度/歌词, 右 封面+VU) ──
     def draw_mu(self, surf):
@@ -9911,7 +10300,7 @@ class EvKeyboard:
             except BlockingIOError:
                 return
             for off in range(0, len(buf) - 23, 24):
-                _, _, typ, code, val = struct.unpack_from("qqHHi", buf, off)
+                sec, usec, typ, code, val = struct.unpack_from("qqHHi", buf, off)
                 if typ != EV_KEY or val not in (0, 1):
                     continue                  # 0=松开 1=按下 (2=自动重复丢弃)
                 if code in (113, 114, 115):     # Fn+A 静音 / Fn+S+ / Fn+D-
@@ -9926,8 +10315,11 @@ class EvKeyboard:
                     if val == 1:
                         uni = keychar(code, uni, self.mods)
                     if uni or key != pygame.K_UNKNOWN:
+                        # ts = 内核事件时间戳 (evdev 默认 CLOCK_REALTIME): 堆塔
+                        # 类时机游戏回溯到按键瞬间, 不吃主循环帧延迟
                         pygame.event.post(pygame.event.Event(
-                            kt, key=key, mod=0, unicode=uni))
+                            kt, key=key, mod=0, unicode=uni,
+                            ts=sec + usec / 1e6))
                     elif val == 1:                # 只记按下 (松开不记, 减半噪音)
                         try:
                             with open("/tmp/dash_unmapped_keys.log",
@@ -10112,7 +10504,8 @@ def main():
             if ev.type == pygame.QUIT:
                 running = False
             elif ev.type == pygame.KEYDOWN:
-                if not app.key(ev.key, getattr(ev, "unicode", "") or ""):
+                if not app.key(ev.key, getattr(ev, "unicode", "") or "",
+                               getattr(ev, "ts", 0.0)):
                     running = False
             elif ev.type == pygame.KEYUP:
                 app.keyup(ev.key)
@@ -10126,6 +10519,7 @@ def main():
         if now - last_poll >= 1.0:
             last_poll = now
             app.poll()
+        app.frame()                             # 堆塔逐帧步进 (其他工具空转)
         app.draw(canvas)
         if app.esc_exit:
             running = False
@@ -10134,7 +10528,7 @@ def main():
         elif windowed:
             pygame.transform.scale(canvas, (W * 2, H * 2), surf)
             pygame.display.flip()
-        clock.tick(10)
+        clock.tick(app.fps_target())                 # 堆塔游戏中 30fps, 其余 10fps
 
     app.mu_session_save()                      # 退出前保住播放位 (先于 mu_stop)
     app.tv_stop()                              # 杀 TV ffmpeg + 收读帧线程

@@ -4897,6 +4897,257 @@ def test_sched_form():
     app.draw(canvas)
     print("sched_form OK  (pure-fns/keys/ime/pickers/trip-rules/edit/foot)")
 
+
+def test_stack():
+    """堆塔 (工具第 8 卡, 逻辑 stack.py): 投影几何 / 裁切·碎块 / 完美·连击回宽 /
+    错过掉落·重开锁 / 按键时间戳回溯·防抖·开局宽限 / 音效合成缓存 / 网格卡位
+    (堆塔 8 日程 9 设置 0) / frame 步进 / 最高分·音效落盘 / 渲染冒烟."""
+    import stack as S
+    import oneapp as dash
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    # ── 投影几何 ──
+    assert S.proj(0, 0, 0, 18, 160, 64) == (160, 64)
+    assert S.proj(1, 0, 0, 1, 0, 0) == (S.ISO_X, S.ISO_Y)
+    assert abs(S.proj(0, 1, 0, 1, 0, 0)[1] + S.ISO_UP) < 1e-9     # 上移 1 单位
+    assert S.proj(0, 0, 1, 1, 0, 0) == (-S.ISO_X, S.ISO_Y)
+    assert S.proj(0, 0, 0, 1, 0, 0, cam=2.0) == (0, 2 * S.ISO_UP)  # 相机抬高
+    top, left, right = S.box_faces(0, 0.5, 0, 3, 3)
+    assert len(top) == 4 and len(S.box_outline(top, left, right)) == 6
+    assert all(p[1] == 1.0 for p in top)                         # 顶面在层顶
+    assert [p[1] for p in left] == [1.0, 1.0, 0.0, 0.0]           # 侧面自上而下
+    assert all(p[2] == 1.5 for p in left)                        # +z 面
+    assert all(p[0] == 1.5 for p in right)                         # +x 面
+    assert abs(S.hue_of((255, 0, 0))) < 1e-6 and abs(S.hue_of((0, 255, 0)) - 120) < 1e-6
+    c = S.layer_rgb(30, 0)
+    assert sum(c[0]) > sum(c[1]) > sum(c[2])                       # 顶亮 右暗
+    assert sum(S.layer_rgb(30, 0, 1.0)[0]) > sum(c[0])             # 闪光提亮
+    assert S.layer_rgb(30, 0, 0.0) == c
+    assert S.mix((0, 0, 0), (100, 100, 100), 0.5) == (50, 50, 50)
+
+    # ── 逻辑 ──
+    g = S.Game(best=5)
+    assert g.state == "title" and len(g.layers) == 6 and g.cam == 5.0
+    g.press()
+    assert g.state == "play" and g.take_events() == ["start"] and g.grace > 0
+    g.press()                                   # 开局宽限期: 慌乱连按不判
+    assert g.state == "play" and g.score == 0
+    t = 0.0
+    while g.pos < g.layers[-1]["x"] - 1e-9:
+        g.step(1 / 30.0, 1000.0 + t)
+        t += 1 / 30.0
+    g.grace = 0.0
+    g.placed_rt = 0.0
+    g._place(g.layers[-1]["x"])                 # 完美: 不裁 + 连击
+    assert g.take_events() == ["perfect"] and g.score == 1 and g.streak == 1
+    assert g.layers[-1] == {"x": 0.0, "z": 0.0, "w": 3.0, "d": 3.0}
+    assert not g.pieces and g.ring is not None and g.flash == 1.0
+    assert g.axis == "z" and abs(g.v - (S.V0 + S.V_RAMP)) < 1e-9
+    g.placed_rt = 0.0
+    g._place(g.layers[-1]["z"] + 0.6)           # 裁切 (+z): 重叠 2.4
+    assert g.take_events() == ["place"] and g.streak == 0
+    assert abs(g.layers[-1]["z"] - 0.3) < 1e-9 and abs(g.layers[-1]["d"] - 2.4) < 1e-9
+    p = g.pieces[-1]
+    assert abs(p["z"] - 1.8) < 1e-9 and abs(p["d"] - 0.6) < 1e-9   # [1.5, 2.1]
+    assert p["vz"] == S.DRIFT and p["i"] == 2
+    g.placed_rt = 0.0
+    g._place(g.layers[-1]["x"] - 0.5)           # 裁切 (−x): 重叠 2.5
+    assert abs(g.layers[-1]["x"] + 0.25) < 1e-9 and abs(g.layers[-1]["w"] - 2.5) < 1e-9
+    assert abs(g.pieces[-1]["x"] + 1.75) < 1e-9 and g.pieces[-1]["vx"] == -S.DRIFT
+    assert g.take_events() == ["place"]
+    # 连击回宽: 裁窄后连续 3 次完美 → grow (两轴各 +GROW, 封顶 BOX0)
+    g.placed_rt = 0.0
+    g._place(g.layers[-1][g.axis] + 1.0)
+    w0 = g.layers[-1]["w"]
+    for _ in range(3):
+        g.placed_rt = 0.0
+        g._place(g.layers[-1][g.axis])
+    assert g.take_events() == ["place", "perfect", "perfect", "grow"]
+    assert g.streak == 3 and abs(g.layers[-1]["w"] - min(S.BOX0, w0 + S.GROW)) < 1e-9
+    assert g.v == min(S.V_MAX, S.V0 + S.V_RAMP * g.score)
+    # 错过: 滑过塔顶 → 整块掉落 + 结束 + 破纪录
+    score = g.score
+    n = 0
+    while g.state == "play" and n < 5000:
+        g.step(1 / 30.0, 2000.0 + n / 30.0)
+        n += 1
+    assert g.state == "over" and g.take_events() == ["miss"]
+    assert g.record and g.best == score and score > 5
+    assert g.pieces and g.mover() is None
+    y0 = g.pieces[-1]["y"]
+    g.press()                                   # 结束 0.5s 内不接受重开
+    assert g.state == "over"
+    for _ in range(20):                         # 结束态碎块继续掉
+        g.step(1 / 30.0)
+    assert g.pieces[-1]["y"] < y0
+    g.press()
+    assert g.state == "play" and g.score == 0 and len(g.layers) == 1
+    g.enter()                                   # 中途退出再进 → 回标题态
+    assert g.state == "title" and len(g.layers) == 6
+
+    # ── 按键时间戳回溯 (设备 evdev ts) ──
+    g.press()                                   # 开局
+    assert g.take_events() == ["start"]
+    g.grace = 0.0
+    g.placed_rt = 0.0
+    g.pos = -0.5
+    g.frame_rt = 1000.0
+    g.press(1000.0 + 0.5 / g.v)                 # 按下瞬间方块恰好在 0 → 完美
+    assert g.take_events() == ["perfect"] and g.score == 1
+    g.grace = 0.0
+    g.placed_rt = 0.0
+    g.pos = 0.3
+    g.frame_rt = 1000.0
+    g.press(1000.0 - 0.3 / g.v)                 # 先步进后处理事件 (负间隔)
+    assert g.take_events() == ["perfect"] and g.score == 2
+    g.grace = 0.0
+    g.placed_rt = 0.0
+    g.pos = 0.5
+    g.frame_rt = 1500.0
+    g.press(1000.0 - 0.5 / g.v)                 # 时钟不对盘 → 不回溯 (按当前位置 0.5 裁切)
+    assert g.take_events() == ["place"] and g.score == 3
+    # 防抖: 连按 (间隔 < DEBOUNCE) 第二下不判 (否则新滑块还在起点 = 直接掉落)
+    g.grace = 0.0
+    g.placed_rt = 0.0
+    g.frame_rt = 0.0
+    g.pos = g.layers[-1][g.axis]
+    g.press(1010.0)
+    sc = g.score
+    assert g.take_events() == ["perfect"]
+    g.press(1010.0 + S.DEBOUNCE / 2)
+    assert g.score == sc and g.state == "play" and not g.take_events()
+    # 放太早没搭上 → 整块掉落
+    g.grace = 0.0
+    g.placed_rt = 0.0
+    g.pos = -5.0
+    g.press()
+    assert g.state == "over" and g.take_events() == ["miss"] and not g.record
+
+    # ── 音效合成 (按 种类+音高档 缓存; mixer Sound 优先, wav 路径是回落) ──
+    pcm = dash.stack_pcm("place", 3)
+    assert pcm[:4] == b"RIFF" and len(pcm) > 3000
+    assert dash.stack_pcm("place", 15) == pcm           # 音高每 12 层回卷
+    assert dash.stack_pcm("miss", 1) != pcm and dash.stack_pcm("perfect", 3) != pcm
+    assert dash.stack_pcm("nope") is None
+    p1 = dash.stack_wav("place", 3)
+    assert p1 and os.path.exists(p1)
+    with open(p1, "rb") as fh:
+        assert fh.read(4) == b"RIFF"
+    assert dash.stack_wav("place", 15) == p1
+    snd = dash.stack_sound("place", 3)
+    assert snd is None or (dash.stack_sound("place", 15) is snd
+                           and callable(snd.play))     # dummy 声卡下可建 Sound
+
+    # ── App 接线 ──
+    tmp = tempfile.mkdtemp(prefix="oneapp")
+    dash.STACK_BEST_FILE = os.path.join(tmp, "stack.json")
+    played = []
+    orig_play = dash.App._stack_play
+    dash.App._stack_play = lambda self, kind, score, delay=0.0: played.append(
+        (kind, score, delay))
+    try:
+        app = dash.App(FakeNet())
+        st = app.st
+        assert st.state == "title" and st.sound and st.best == 0
+        ids = [t for t, _ in dash.TOOL_APPS]
+        assert ids.index("stack") == 7 and ids.index("sched") == 8 \
+            and ids.index("set") == 9 and len(ids) == 10     # 设置的左左
+        app.page = 5
+        app.key(pygame.K_8)
+        assert app.tool == "stack"
+        app.key(pygame.K_ESCAPE)                          # Esc 回网格
+        assert app.tool is None and app.page == 5
+        app.key(pygame.K_9)
+        assert app.tool == "sched"
+        app.key(pygame.K_ESCAPE)
+        app.key(pygame.K_0)                               # 第 10 卡占 0 键
+        assert app.tool == "set"
+        app.key(pygame.K_ESCAPE)
+        app.tool_open("stack")
+        canvas = pygame.Surface((dash.W, dash.H))
+        app.draw(canvas)                                  # 标题态渲染
+        assert app.fps_target() == 10                     # 静止页 10fps
+        app.key(pygame.K_RETURN)                          # 开局
+        assert st.state == "play" and app.fps_target() == dash.App.STACK_FPS == 30
+        st.grace = 0.0
+        st.placed_rt = 0.0
+        st.pos = st.layers[-1]["x"]
+        app.key(pygame.K_SPACE)                           # 空格也放下
+        assert st.score == 1 and st.streak == 1
+        p0 = st.pos
+        app._st_at = None
+        app.frame()                                       # 无锚点: dt=0
+        assert st.pos == p0
+        app._st_at = _time.monotonic() - 0.5
+        app.frame()                                       # 卡顿钳到 MAX_DT
+        assert abs(st.pos - (p0 + st.v * S.MAX_DT)) < 1e-6
+        app.key(pygame.K_m)                               # 音效关 → 落盘
+        assert not st.sound
+        assert json.load(open(dash.STACK_BEST_FILE)) == {"best": 0, "snd": False}
+        app.key(pygame.K_m)
+        assert st.sound
+        app.key(pygame.K_r)                               # 重开
+        assert st.state == "play" and st.score == 0 and len(st.layers) == 1
+        app.tool = "timer"
+        p1 = st.pos
+        app.frame()
+        assert st.pos == p1                               # 其他工具不步进
+        app.tool = "stack"
+        for i in range(7):                                # 7 层完美 (音高逐层升)
+            st.grace = 0.0
+            st.placed_rt = 0.0
+            st._place(st.layers[-1][st.axis])
+            app._stack_drain()
+        st.grace = 0.0
+        st.placed_rt = 0.0
+        st.pos = -5.0
+        app.key(pygame.K_RETURN)                          # 放太早掉落 = 破纪录
+        assert st.state == "over" and st.record and st.best == 7
+        assert app.fps_target() == 30                     # 碎块还在掉
+        for _ in range(400):                              # 掉完 → 回 10fps
+            st.step(1 / 30.0)
+        assert not st.pieces and app.fps_target() == 10
+        d = json.load(open(dash.STACK_BEST_FILE))
+        assert d["best"] == 7 and d["snd"] is True
+        for _ in range(120):                              # 等音效线程 (纪录音延迟 0.5s)
+            if len(played) >= 12:
+                break
+            _time.sleep(0.02)
+        assert [k for k, _, _ in played[:3]] == ["start", "perfect", "start"], played
+        assert played[3:10] == [("perfect", i, 0.0) for i in range(1, 8)], played
+        assert len(played) == 12 and played[10] == ("miss", 7, 0.0) \
+            and played[11] == ("record", 7, 0.5), played
+        app2 = dash.App(FakeNet())                        # 重启读到最高分
+        assert app2.st.best == 7 and app2.st.sound
+        # 渲染冒烟: 游戏中 / 完美特效 / 结算 / 三主题 (暗·亮·纯黑) + 底栏不越界
+        for th in (0, 4, 6):
+            app.theme_idx = th
+            st.start()
+            for i in range(6):
+                st.grace = 0.0
+                st._place(st.layers[-1][st.axis] + (0.0 if i == 3 else 0.4))
+            for _ in range(5):
+                st.step(1 / 30.0)
+            app.draw(canvas)
+            n = 0
+            while st.state == "play" and n < 5000:
+                st.step(1 / 30.0)
+                n += 1
+            for _ in range(20):
+                st.step(1 / 30.0)
+            app.draw(canvas)
+        for labs in (("Enter 开始", "M 音效:开"), ("Enter/空格 放下", "R 重开", "M 音效:关"),
+                     ("Enter 重开", "M 音效:开")):
+            hx = 6
+            for lab in labs:
+                hx += dash.textw(lab, 12) + dash.textw("我", 12)
+            assert hx - dash.textw("我", 12) + 6 < dash.W - dash.textw("Esc 退出", 13) - 10
+    finally:
+        dash.App._stack_play = orig_play
+    print("stack OK  (geometry/cut/perfect-grow/miss/backdate/debounce/"
+          "sfx/grid/frame/save/render)")
+
+
 if __name__ == "__main__":
     test_lunar()
     test_wx()
@@ -4906,6 +5157,7 @@ if __name__ == "__main__":
     test_render()
     test_fin_kline()
     test_tools()
+    test_stack()
     test_music()
     test_mu_airplay()
     test_radio_out()
