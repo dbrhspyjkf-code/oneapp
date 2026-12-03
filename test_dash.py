@@ -1814,9 +1814,9 @@ def test_cloud():
     # 云配置弹窗保存 → cfg 落盘 + ping 入队
     app.tool = "set"
     app.set_edit = "cloud"
-    app.set_buf = "https://notes.apisz.top/"
+    app.set_buf = "https://oneapp.apisz.top/"
     app.key(pygame.K_RETURN)
-    assert app.cfg["cloud_url"] == "https://notes.apisz.top/"
+    assert app.cfg["cloud_url"] == "https://oneapp.apisz.top/"
     app.set_edit = "tok"
     app.set_buf = "a" * 24
     app.key(pygame.K_RETURN)
@@ -2035,7 +2035,7 @@ def test_reg():
             captured["body"] = json.loads(k["body"].decode())
             return 200, json.dumps(
                 {"ok": 1, "device_code": "d" * 32,
-                 "url": "https://notes.apisz.top/login#dc=" + "d" * 32,
+                 "url": "https://oneapp.apisz.top/login#dc=" + "d" * 32,
                  "exp": 0}).encode()
         netmod.http_raw = raw_start
         app.key(pygame.K_RETURN)
@@ -2254,7 +2254,7 @@ def test_login():
         assert app.net.last_job("cloudwxbind") is not None
         netmod.http_raw = lambda url, **k: (200, json.dumps(
             {"ok": 1, "device_code": "b" * 32,
-             "url": "https://notes.apisz.top/login#dc=" + "b" * 32,
+             "url": "https://oneapp.apisz.top/login#dc=" + "b" * 32,
              "exp": 0}).encode())
         d = app.net.last_job("cloudwxbind")()
         assert d["ok"] == 1 and d["dc"] == "b" * 32
@@ -2472,7 +2472,7 @@ def test_qrlogin():
         app.key(pygame.K_RETURN)
         netmod.http_raw = lambda url, **k: (200, json.dumps(
             {"ok": 1, "device_code": "d" * 32,
-             "url": "https://notes.apisz.top/login#dc=" + "d" * 32,
+             "url": "https://oneapp.apisz.top/login#dc=" + "d" * 32,
              "exp": 0}).encode())
         d = app.net.last_job("cloudqrstart")()
         assert d["ok"] == 1 and d["dc"] == "d" * 32 and d["mat"]
@@ -4392,7 +4392,7 @@ class _FakeCloud:
         return r["src"] == "app" or (r["kind"], r["text"]) not in self.hidden
 
     def __call__(self, url, **k):
-        base = "https://notes.apisz.top"
+        base = "https://oneapp.apisz.top"
         path = url[len(base):] if url.startswith(base) else url
         body = k.get("body")
         body = json.loads(body.decode()) if body else None
@@ -4465,7 +4465,7 @@ def test_sched():
     app.draw(canvas)                              # 未登录空态渲染
     app.key(pygame.K_4)
     assert not app.net.jobs                       # 无 token 不拉取
-    app.cfg.update(cloud_url="https://notes.apisz.top", cloud_tok="b" * 24,
+    app.cfg.update(cloud_url="https://oneapp.apisz.top", cloud_tok="b" * 24,
                    cloud_user="alice")
     app.sched_refresh(False)
     assert app.net.last_job("schedget") is not None
@@ -4541,7 +4541,7 @@ def test_sched_sync():
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
     app = _sched_app(tempfile.mkdtemp(prefix="oneapp"),
-                     cloud_url="https://notes.apisz.top",
+                     cloud_url="https://oneapp.apisz.top",
                      cloud_tok="b" * 24, cloud_user="alice")
     app.tool = "sched"
     cloud = _FakeCloud()
@@ -4717,7 +4717,7 @@ def test_sched_form():
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
     app = _sched_app(tempfile.mkdtemp(prefix="oneapp"),
-                     cloud_url="https://notes.apisz.top",
+                     cloud_url="https://oneapp.apisz.top",
                      cloud_tok="b" * 24, cloud_user="alice")
     app.tool = "sched"
     SF = (dash.SF_KIND, dash.SF_TEXT, dash.SF_SD, dash.SF_ST, dash.SF_ED,
