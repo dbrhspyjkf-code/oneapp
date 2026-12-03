@@ -79,9 +79,9 @@ python3 test_vt.py         # 引擎测试 (假桥/假麦, 离线)
 
 ```bash
 # 设备 (Debian, 需 pygame/ffmpeg/cryptography/segno/qqmusic-api/pyatv)
-python3 dash.py            # 直写 /dev/fb_lcd + evdev
+python3 oneapp.py            # 直写 /dev/fb_lcd + evdev
 # Mac 预览
-python3 dash.py --window
+python3 oneapp.py --window
 # 无头测试 (离线)
 python3 test_dash.py       # 全部逻辑测试
 RUN_NET=1 python3 -c "import test_dash; test_dash.test_net_live()"  # 在线链路

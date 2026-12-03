@@ -836,7 +836,7 @@ MU_OUT_CACHE = os.path.join(STATE_DIR, "mu_out.json")   # 音乐输出 (按设�
 TV_LAST_CACHE = os.path.join(STATE_DIR, "tv_last.json")  # 电视上次分组/光标
 TV_FAV_CACHE = os.path.join(STATE_DIR, "tv_fav.json")    # 电视收藏 (频道名表)
 # 云端频道表 (王小二聚合合并版, noteserver 静态直出 /opt/tv; 内置表兜底)
-TV_CLOUD_URL = "https://notes.apisz.top/tv/wangxiaoer.json"
+TV_CLOUD_URL = "https://oneapp.apisz.top/tv/wangxiaoer.json"
 TV_CLOUD_CACHE = os.path.join(STATE_DIR, "tv_cloud.json")  # 云表磁盘缓存
 IDEAS_FILE = os.path.join(STATE_DIR, "ideas.json")        # 想法 (本地存储)
 SCHED_CACHE = os.path.join(STATE_DIR, "sched.json")      # 日程卡缓存 (提醒/行程)
@@ -846,7 +846,7 @@ SF_KIND, SF_TEXT, SF_SD, SF_ST, SF_ED, SF_ET, SF_LOC = range(7)
 SF_PICK = (SF_SD, SF_ST, SF_ED, SF_ET)                   # 日期/时间: 步进 + 数字直输
 SCHED_FOOT = ["↑↓ 选", "N 新建", "E 编辑", "D 删除", "Enter 完成", "4 刷新"]
 SCHED_FORM_FOOT = ["↑↓ 换项", "←→ 调", "/ 中英", "Enter 存", "Esc 取消"]
-CLOUD_URL_DEFAULT = "https://notes.apisz.top"   # 注册成功自动配 (可改设置)
+CLOUD_URL_DEFAULT = "https://oneapp.apisz.top"   # 注册成功自动配 (可改设置)
 CACHE_DIR = os.path.join(STATE_DIR, "cache")              # 主页数据磁盘缓存
 _SENT_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "data", "daily_sentences.csv")   # 内置 1440 句 (217KB)

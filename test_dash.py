@@ -74,7 +74,7 @@ def test_lunar():
 
 
 def test_wx():
-    import dash
+    import oneapp as dash
     assert dash.wx_code_zh(0) == "晴"
     assert dash.wx_code_zh(95) == "雷阵雨"
     assert dash.wx_code_zh(-1) == ""
@@ -234,7 +234,7 @@ def test_net_cache():
 
 def test_render():
     """无头渲染一帧不崩 + 文本裁剪 + 键路由."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -482,7 +482,7 @@ def test_render():
 def test_fin_kline():
     """行情 K线/实时行情线 (Stocks app 同款): parse_kline 统一解析 + 周期
     切换按键 + 按周期取数 + 卡片分时线取数 + 蜡烛/spark 渲染冒烟."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -603,7 +603,7 @@ def test_fin_kline():
 
 def test_tools():
     """工具子应用: 换算 / 网格路由 / 万年历 / 双色球 / 计时器."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
 
@@ -728,7 +728,7 @@ def test_music():
     import wave as _wave
     import struct as _struct
     import math as _math
-    import dash
+    import oneapp as dash
 
     assert dash.mu_parse_name("周杰伦 - 告白气球.mp3") == ("周杰伦", "告白气球", ".mp3")
     assert dash.mu_parse_name("大波浪-No Such Disease.mp3") == \
@@ -837,7 +837,7 @@ def test_mu_airplay():
     mu_tick 双判据 (消费端退=曲终)/音量路由/外地死路隔离+16s 连接超时回本机/
     本地时长探针记忆化."""
     import shutil as _sh
-    import dash
+    import oneapp as dash
 
     pygame.init()
     pygame.display.set_mode((1, 1))
@@ -1087,7 +1087,7 @@ def test_mu_airplay():
 def test_radio_out():
     """电台输出: 设备过滤/缓存恢复 + O 键循环续播 + 失败回落 + 无序号键位."""
     import shutil as _sh
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -1386,7 +1386,7 @@ def test_radio_out():
 def test_radio_groups():
     """电台分组/收藏: ★组增删持久化 + 切组光标记忆 + 5 键在电台页不被跳页截走."""
     import shutil as _sh
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -1456,7 +1456,7 @@ def test_voice():
     import wave as _wave
     import struct as _struct
     import math as _math
-    import dash
+    import oneapp as dash
 
     tmp = tempfile.mkdtemp(prefix="onevoice")
     dash.VOICES_DIR = os.path.join(tmp, "voices")
@@ -1590,7 +1590,7 @@ def test_voice():
 
 def test_ime():
     """拼音 IME: 词表/候选/联想 + 音乐搜索框路由."""
-    import dash
+    import oneapp as dash
     import ime
 
     cands = ime.candidates("nihao")
@@ -1734,7 +1734,7 @@ def test_mail_accounts():
 
 def test_settings_app():
     """设置页(TAB): 页签切换 / KEY 弹窗编辑保存 (0600) / 卡片开关与超 3 提醒 / 主题应用."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -1782,7 +1782,7 @@ def test_settings_app():
 def test_cloud():
     """想法云同步: 设置行/云配置保存→ping/文字上云幂等/删除联动 cdel/
     tombstone 对账双向删/云端视图键位 (9 进 Enter 播 7 删 Esc 回)."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -1959,7 +1959,7 @@ def test_reg():
     ↑↓ 换行/空值+密码长度提示/提交出码 (device/start reg 会话) → 关表单+
     QR 弹层 mode=reg / poll approved 存 token / poll failed → fail 态 /
     过期重出码走 qrlogin 存档 / 出码失败保表单 / Esc 关."""
-    import dash
+    import oneapp as dash
     import types
     pygame.init()
     pygame.display.set_mode((1, 1))
@@ -2135,7 +2135,7 @@ def test_login():
     用户名小写/密码 64 上限/空值提示/密码登录换会话 token 存 tok+user
     关表单 / 401 服务端 err 透传保表单 / Esc 关 / 换号 csync 重置 /
     登录行右侧状态."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -2310,7 +2310,7 @@ def test_logout_wipe():
     kv_clean 标记 / kv 四表回空态 (news 内置种子) / 日程缓存+待传队列清 /
     想法文本+语音+wav 清 / 邮件账号清 / QQ·网易绑定清; 重登 → kv_follow
     静默跟随 (云端有→覆盖, 404→本地保留/游客新增不丢, 全程无弹框)."""
-    import dash
+    import oneapp as dash
     import json as json_mod
     import news_rss
     import mail as mailmod
@@ -2440,7 +2440,7 @@ def test_logout_wipe():
 def test_qrlogin():
     """扫码登录: 设置行进入/出码(start)/pending 轮询节流/approved 存 token
     +csync 重置/过期自动重出码/Esc 关/网络异常不断轮询/绘制冒烟."""
-    import dash
+    import oneapp as dash
     import types
     pygame.init()
     pygame.display.set_mode((1, 1))
@@ -2546,7 +2546,7 @@ def test_qrlogin():
 def test_kv_sync():
     """Oneapp 账户 kv 云同步: 开机拉取/变更即推/LWW (mtime 判新旧)/
     登录对齐确认框 (Enter 上传/Esc 云端覆盖)/模态吞键/队列顺序."""
-    import dash
+    import oneapp as dash
     import news_rss
     pygame.init()
     pygame.display.set_mode((1, 1))
@@ -2850,7 +2850,7 @@ def test_news_settings():
     """新闻源设置视图 (S): 种子/内置补齐/显隐切换(变更即推)/两相加源
     (标题→地址)/E 编辑自定义源/删自定义(dialog)/云端覆盖钳回/尾部截断/
     渲染冒烟."""
-    import dash
+    import oneapp as dash
     import news_rss
     pygame.init()
     pygame.display.set_mode((1, 1))
@@ -3047,7 +3047,7 @@ def test_news_settings():
 def test_mail_keys():
     """邮件 app 键流: 网格直开 → 登录表单 → 文件夹 → 列表 → 详情 → 逐层 Esc."""
     import mail as mailmod
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -3427,7 +3427,7 @@ def test_driver_sym():
     cp0_keyboard_keymap.c default_keymap 同源) — sym+2=@ sym+b=.,
     字母行全是标点: q=~ w=` e=_ r=- t=+ y== u=[ i=] o={ p=}
     a=; s=: d=' (f 无) g=< h=> j=> k=\\ l=| v=, b=. n=/ m=?"""
-    import dash
+    import oneapp as dash
     mods_sym = {383: True, 389: False, 42: False}
     mods_none = {383: False, 389: False, 42: True}
     mods_shift = {383: False, 389: False, 42: True}
@@ -3492,7 +3492,7 @@ def test_driver_sym():
 def test_vt_keys():
     """语音输入 (TAB/v): 中心拦截/落点路由/离框丢弃取消/数字不劫持/
     多轮拼接/err OSD/渲染冒烟. 引擎本体在 test_vt.py (假桥/假麦)."""
-    import dash
+    import oneapp as dash
     import vt as vtmod
 
     class FakeV:
@@ -3723,7 +3723,7 @@ def test_mail_compose():
     """写信/回复全流程: 英文直输三字段 → Enter 发送 → 成功清草稿 / 失败保留;
     回复预填 + In-Reply-To; IME 模式切换; 六层渲染冒烟."""
     import mail as mailmod
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -3931,7 +3931,7 @@ def test_net_live():
     loc = fetchers.wx_locate()
     assert loc and loc.get("lat") is not None
     print("  wx_loc %s (%.3f,%.3f src=%s)" % (loc["city"], loc["lat"], loc["lon"], loc["src"]))
-    import dash as _dash
+    import oneapp as _dash
     import urllib.request as _ur
     op = _ur.build_opener(_ur.ProxyHandler({}))   # 天气链=无代理直连 (同 app)
     with op.open(_dash.wx_url(loc), timeout=10) as r:
@@ -3961,7 +3961,7 @@ def test_net_live():
 
 def test_tv():
     """电视: 台表完整性 + argv 形状 + 播放状态机 (打桩 spawn) + 键位/持久化."""
-    import dash
+    import oneapp as dash
     import tv_channels
     pygame.init()
     pygame.display.set_mode((1, 1))
@@ -4277,7 +4277,7 @@ def test_tv():
 def test_tv_cloud():
     """电视云端频道表 (王小二聚合, noteserver 静态直出): poll 拉数 /
     校验落缓存 / 表切换内置兜底 / 光标钳制 / 页签滑窗渲染 / 收藏按名."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -4346,7 +4346,7 @@ def test_tv_cloud():
 
 def _sched_app(tmp, **cfg):
     """隔离状态目录的日程测试 App (SCHED_CACHE/SCHED_OUT 等指到 tmp)."""
-    import dash
+    import oneapp as dash
     dash.SETTINGS_FILE = os.path.join(tmp, "settings.json")
     dash.IDEAS_FILE = os.path.join(tmp, "ideas.json")
     dash.SCHED_CACHE = os.path.join(tmp, "sched.json")
@@ -4455,7 +4455,7 @@ def test_sched():
     """日程卡列表 (本地优先): 未登录可渲染不入队/拉取落盘/排序/光标钳制/
     来源提醒完成/删除确认框 (D 与旧键位 7, Esc 取消)/行程无完成态/
     离线只落本机/主页卡冒烟."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -4536,7 +4536,7 @@ def test_sched_sync():
     """日程出站队列: 离线新建只落本机 → 在线按序上云出队; 断网/401 保留 +
     退避; 409 丢弃; worker 异常; 在途期间同条目再改 (按入队序号对号);
     改来源条目 = fork; 换号归属隔离; 登录/退出清缓存; 刷新先发后拉."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -4712,7 +4712,7 @@ def test_sched_form():
     """日程表单: 纯函数 (下一整点/日期·时间直输/标签) + 键流 (类型切换/IME
     上屏/中英切换/丝印字母不被劫持/日期步进/数字直输/结束不早于开始/
     空内容拦截/Esc 三层) + 编辑同 id 取代旧 put + 渲染 + 底栏宽度."""
-    import dash
+    import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
     canvas = pygame.Surface((dash.W, dash.H))
@@ -4910,7 +4910,7 @@ if __name__ == "__main__":
     test_kv_sync()
     test_news_settings()
     # 日程状态文件套件级默认隔离 (登录类测试会经 sched_login_sync 写缓存)
-    import dash as _dash
+    import oneapp as _dash
     _st = tempfile.mkdtemp(prefix="oneapp")
     _dash.SCHED_CACHE = os.path.join(_st, "sched.json")
     _dash.SCHED_OUT = os.path.join(_st, "sched_out.json")
