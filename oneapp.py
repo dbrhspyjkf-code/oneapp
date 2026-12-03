@@ -10,6 +10,8 @@ pygame 直写 /dev/fb_lcd + 裸 evdev 键盘 (与 sudokuzero 同款基建);
   电台 内置站台直连流 · 音乐 QQ/网易云 直连 (musrc.py) + 本地曲库
   歌词 LRCLIB + 网易兜底 (musrc.lrc_fetch)
   工具卡 堆塔 (stack.py, 玩法同 car-dash games/stack; 纯本地无数据源)
+  设置·APP 页签: app 全表 排序 / 主页 dock 显隐 / 工具网格显隐 (本地
+  settings.json; 主页 dock = 1/2/3/0 直开 + 方向键光标 + Enter 打开)
 
 键位:  1-5 切页   Z/C/F/X(丝印←→↑↓,非输入态) 翻页   t 换主题(仅主页)
        Fn+S/Fn+D 音量±  Fn+A 静音        主页长按 Esc 1s 退出
@@ -823,8 +825,13 @@ TOOL_APPS = [("fx", "汇率"), ("unit", "换算"),
              ("sched", "日程"), ("set", "设置")]   # 堆塔=8 日程=9 设置=0
 # (堆塔 2026-12-03 按「设置的左左」放电视与日程之间: 音乐/电视/堆塔 三卡
 #  相邻, 日程/设置 收尾; 满额 10 卡 2×5 网格, 第 10 卡占 0 键)
-# 邮件不在工具网格 (2026-11-16 用户定版): 主页底栏 9 邮件 直达
+# 邮件不在工具网格 (2026-11-16 用户定版): 主页底栏 8 邮件 直达
 TOOL_GRID = 5                            # 每行卡片数
+# APP 页签全表 (设置·APP): TOOL_APPS + 邮件. 排序/主页 dock 显隐/工具网格
+# 显隐 存 settings.json cfg["apps"] = {"order","home","tools"}; 缺省顺序
+# = TOOL_APPS + mail, 主页全隐, 工具全显 (mail 例外 — 上述定版).
+APP_NAMES = dict(TOOL_APPS)
+APP_NAMES["mail"] = "邮件"
 STACK_BEST_FILE = os.path.join(STATE_DIR, "stack.json")   # 堆塔: 最高分/音效开关
 MAIL_BODY_ROWS = 5                       # 邮件详情每屏正文行数 (13px, 用户定版原生字号)
 SETTINGS_FILE = os.path.join(STATE_DIR, "settings.json")   # 设置: API KEY + 主页卡片显隐
@@ -1634,6 +1641,7 @@ class App:
         self.cal_ym = None                    # (y, m) 万年历当前月
         self.tool = None                      # None=网格 | TOOL_APPS id
         self.tsel = 0                         # 网格光标
+        self.dsel = 0                         # 主页 app dock 光标 (设置·APP)
         # 汇率 / 单位换算 (字段: 0 金额 1 源 2 目标 3 类别)
         self.fx_amt = "1"
         self.fx_from = 0                      # FX_CODES 索引
@@ -5305,6 +5313,13 @@ class App:
             self.in_input = False             #   与邮件对调; 网格不列邮件)
         elif self.page == 0 and k == pygame.K_8:
             self.tool_open("mail")            # 主页 8 邮件直达 (工具网格不再列)
+        elif self.page == 0 and k in (pygame.K_0, pygame.K_1,
+                                      pygame.K_2, pygame.K_3):
+            dock = self._apps_home()          # 主页 dock: 1/2/3/0 直开
+            idx = {pygame.K_1: 0, pygame.K_2: 1,
+                   pygame.K_3: 2, pygame.K_0: 3}.get(k, 3)
+            if dock and idx < len(dock):
+                self.tool_open(dock[idx][0])
         elif (k in (pygame.K_4, pygame.K_5, pygame.K_6, pygame.K_7, pygame.K_8)
                 and digit not in page_keys.get(self.page, ())):
             self.page = k - pygame.K_3        # 想法=4 电台=5 行情=6 新闻=7 工具=8
@@ -5323,6 +5338,8 @@ class App:
         elif k in (pygame.K_LEFT, pygame.K_UP):
             if self.page == 5:
                 self.tool_grid_key(k)
+            elif self.page == 0 and self._apps_home():
+                self.dsel = max(0, self.dsel - 1)   # 有 dock: 方向键移光标
             elif self.page == 1:
                 if self.iview == "cloud":
                     self.csel = max(0, self.csel - (2 if k == pygame.K_UP else 1))
@@ -5350,6 +5367,8 @@ class App:
         elif k in (pygame.K_RIGHT, pygame.K_DOWN):
             if self.page == 5:
                 self.tool_grid_key(k)
+            elif self.page == 0 and self._apps_home():
+                self.dsel += 1                      # 有 dock: 方向键移光标
             elif self.page == 1:
                 if self.iview == "cloud":
                     n = len(self.cloud_notes)
@@ -5554,6 +5573,12 @@ class App:
                         self.open_detail(qt_code(it["code"]),
                                          it.get("name") or it["code"],
                                          view="day")
+        elif self.page == 0:
+            if k in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                dock = self._apps_home()       # dock 光标 app 打开
+                if dock:
+                    self.dsel = max(0, min(self.dsel, len(dock) - 1))
+                    self.tool_open(dock[self.dsel][0])
         return True
 
     # ── 工具页: 入口网格 + 子应用 (参照 tab5 驾驶舱工具页) ───────────────────
@@ -5566,7 +5591,7 @@ class App:
             pass
 
     # ── 工具·设置: TAB 页签 (卡片 = API KEY + 卡片开关; 主题 = 主题选择) ──
-    SET_TABS = ("卡片", "账户", "主题")
+    SET_TABS = ("卡片", "账户", "主题", "APP")
 
     def _card_on(self, ck):
         """卡片有效开关态 (缺省全开) — 计数/开关/绘制同源."""
@@ -5583,13 +5608,76 @@ class App:
         if over:
             self.cfg_save()
 
+    # ── APP 页签: app 全表 排序/主页 dock 显隐/工具网格显隐 ──────────────
+    def _apps_norm(self):
+        """cfg["apps"] 归一: order 全集去重补缺 (未知 id 丢弃, 新 app 按缺省
+        顺序补尾), home/tools 只留合法键. 返回 (order, home, tools)."""
+        a = self.cfg.get("apps") or {}
+        order = [t for t in (a.get("order") or []) if t in APP_NAMES]
+        for t in [t for t, _ in TOOL_APPS] + ["mail"]:
+            if t not in order:
+                order.append(t)
+        home = {t: bool(v) for t, v in (a.get("home") or {}).items()
+                if t in APP_NAMES}
+        tools = {t: bool(v) for t, v in (a.get("tools") or {}).items()
+                 if t in APP_NAMES}
+        return order, home, tools
+
+    def _apps_save(self, order, home, tools):
+        self.cfg["apps"] = {"order": order, "home": home, "tools": tools}
+        self.cfg_save()
+
+    def _apps_all(self):
+        """全表 [(tid, name)] 按用户排序."""
+        order = self._apps_norm()[0]
+        return [(t, APP_NAMES[t]) for t in order]
+
+    def _apps_home(self):
+        """主页 dock [(tid, name)] (APP 页签显式开启才显示)."""
+        home = self._apps_norm()[1]
+        return [(t, n) for t, n in self._apps_all() if home.get(t, False)]
+
+    def _apps_tools(self):
+        """工具网格 [(tid, name)] (缺省全显, mail 例外 — 2026-11-16 定版)."""
+        tools = self._apps_norm()[2]
+        return [(t, n) for t, n in self._apps_all()
+                if tools.get(t, t != "mail")]
+
+    def _app_home_toggle(self, tid):
+        order, home, tools = self._apps_norm()
+        home[tid] = not home.get(tid, False)
+        self._apps_save(order, home, tools)
+
+    def _app_tools_toggle(self, tid):
+        if tid == "set":                  # 设置 = APP 页签唯一入口, 锁定
+            self.osd = ("设置固定显示在工具", time.monotonic() + 2)
+            return
+        order, home, tools = self._apps_norm()
+        tools[tid] = not tools.get(tid, tid != "mail")
+        self._apps_save(order, home, tools)
+
+    def _app_move(self, tid, d):
+        """排序: tid 在全表中前/后移一位, 行光标跟随."""
+        order, home, tools = self._apps_norm()
+        i = order.index(tid)
+        j = i + d
+        if not 0 <= j < len(order):
+            return
+        order[i], order[j] = order[j], order[i]
+        self._apps_save(order, home, tools)
+        self.set_sel += d
+
     def _set_rows(self):
         """选中页签的行: 卡片 = 卡片开关; 账户 = Oneapp 账户全套;
-        主题 = 全部主题. (管理员 TOKEN/生成注册码 已下放 web 管理后台)"""
+        主题 = 全部主题; APP = app 全表 (N·名). (管理员 TOKEN/生成注册码
+        已下放 web 管理后台)"""
         tab = self.SET_TABS[self.set_tab]
         if tab == "主题":
             return [("theme:%d" % i, t["name"])
                     for i, t in enumerate(THEMES)]
+        if tab == "APP":
+            return [("app:%s" % tid, "%d·%s" % (i + 1, name))
+                    for i, (tid, name) in enumerate(self._apps_all())]
         if tab == "账户":
             return [("login", "更换账户" if self.cfg.get("cloud_tok")
                      else "登录"),
@@ -5665,6 +5753,20 @@ class App:
             n = len(self._set_rows())
             self.set_sel = max(0, min(n - 1, self.set_sel + d))
             return True
+        if self.SET_TABS[self.set_tab] == "APP":   # APP 页签动作键
+            rows = self._set_rows()
+            rid = rows[min(self.set_sel, len(rows) - 1)][0]
+            if rid.startswith("app:"):
+                tid = rid.split(":", 1)[1]
+                if k == pygame.K_t:                # T = 工具网格 显/隐
+                    self._app_tools_toggle(tid)
+                    return True
+                if k == pygame.K_w:                # W = 全表上移 (排序)
+                    self._app_move(tid, -1)
+                    return True
+                if k == pygame.K_s:                # S = 全表下移 (排序)
+                    self._app_move(tid, 1)
+                    return True
         if k in (pygame.K_RETURN, pygame.K_KP_ENTER):
             rows = self._set_rows()
             rid = rows[min(self.set_sel, len(rows) - 1)][0]
@@ -5687,6 +5789,8 @@ class App:
                 json.dump({"idx": self.theme_idx}, open(THEME_FILE, "w"))
                 self.osd = ("主题: " + THEMES[self.theme_idx]["name"],
                             time.monotonic() + 2)
+            elif rid.startswith("app:"):       # Enter = 主页 dock 显/隐
+                self._app_home_toggle(rid.split(":", 1)[1])
             elif rid == "reg":                 # 注册表单 (用户名+邀请码)
                 self.reg = {"name": "", "invite": "", "password": "",
                             "field": 0}
@@ -5960,7 +6064,10 @@ class App:
                               self.th("soft"), self.th("dim"))
         border = self.th("border")
         self._cloud_qr_tick()                  # 扫码登录轮询 (2s 节流)
-        self.tool_head(surf, "设置", "←→ 切页 · ↑↓ 选 · Enter 确认")
+        self.tool_head(surf, "设置",
+                       "Enter 主页 · T 工具 · W/S 排序"
+                       if self.SET_TABS[self.set_tab] == "APP"
+                       else "←→ 切页 · ↑↓ 选 · Enter 确认")
         # ── TAB 页签栏 ──
         tabs = self.SET_TABS
         tx = 6
@@ -6032,6 +6139,19 @@ class App:
                 pygame.draw.circle(surf, dot, (W - 40, y + 6), 5)
                 if self.theme_idx == ti:
                     text(surf, "✓", 12, hi, (W - 16, y), right=True)
+            elif rid.startswith("app:"):       # 右侧 主页/工具 双状态胶囊
+                tid = rid.split(":", 1)[1]
+                _, ah, at = self._apps_norm()
+                for pi, (flab, on) in enumerate(
+                        (("主页", ah.get(tid, False)),
+                         ("工具", at.get(tid, tid != "mail")))):
+                    pill = pygame.Rect(W - 108 + pi * 48, y - 2, 44, 15)
+                    pygame.draw.rect(surf,
+                                     acc if on else self.th("track"),
+                                     pill, border_radius=8)
+                    textc(surf, flab + ("✓" if on else "·"), 10,
+                          self.th("hi") if on else dim,
+                          pill.centerx, y)
         # ── KEY 输入弹窗 (覆盖) ──
         if self.set_edit is not None:
             lab = {"cloud": "输入云地址 URL",
@@ -6170,20 +6290,21 @@ class App:
 
     def tool_grid_key(self, k):
         """入口网格: 方向键移光标 / 数字 1-9,0 直开 / Enter 打开."""
-        n = len(TOOL_APPS)
+        apps = self._apps_tools()           # APP 页签过滤 (设置锁定在列)
+        n = len(apps)
         if k in (pygame.K_LEFT, pygame.K_UP, pygame.K_RIGHT, pygame.K_DOWN):
             d = -1 if k in (pygame.K_LEFT, pygame.K_UP) else 1
             if k in (pygame.K_UP, pygame.K_DOWN):
                 d *= TOOL_GRID
             self.tsel = max(0, min(n - 1, self.tsel + d))
         elif k in (pygame.K_RETURN, pygame.K_KP_ENTER):
-            self.tool_open(TOOL_APPS[self.tsel][0])
+            self.tool_open(apps[self.tsel][0])
         elif k == pygame.K_0:
             if n > 9:                       # 第 10 个 app 才占 0 键
-                self.tool_open(TOOL_APPS[9][0])
+                self.tool_open(apps[9][0])
         elif pygame.K_1 <= k <= pygame.K_9:
             if k - pygame.K_1 < n:
-                self.tool_open(TOOL_APPS[k - pygame.K_1][0])
+                self.tool_open(apps[k - pygame.K_1][0])
 
     def tool_close(self):
         if self.tool == "music" and self.mu_view == "qr":
@@ -8361,10 +8482,12 @@ class App:
         border = self.th("border")
         M = 4                                    # 屏边距 = 卡距
         BODY = 13                                # 正文字号 (除时钟外统一)
+        dock = self._apps_home()                 # 主页 app dock (设置·APP)
+        BODY_H = 115 if dock else 137            # 有 dock: 卡区缩 22px 让位
 
         # ── 左主卡: 时钟/日期+农历/天气/新股 ──
         LW = 112
-        r = pygame.Rect(M, M, LW, 137)
+        r = pygame.Rect(M, M, LW, BODY_H)
         pygame.draw.rect(surf, self.card(0), r, border_radius=6)
         pygame.draw.rect(surf, border, r, 1, border_radius=6)
         ccx = r.x + LW // 2
@@ -8434,7 +8557,7 @@ class App:
                if self._card_on(key)][:3]      # 右列最多 3 卡 (用户定版)
         nc = max(1, len(vis))
         gap = M
-        chh = (137 - M * (nc - 1)) // nc           # 动态均分右列高
+        chh = (BODY_H - M * (nc - 1)) // nc        # 动态均分右列高
         tops = {lab: M + i * (chh + gap)
                 for i, (lab, key) in enumerate(vis)}
         now = time.monotonic()
@@ -8542,6 +8665,30 @@ class App:
             else:
                 text(surf, "暂无 · 工具·日程 里按 N 新建", BODY, dim,
                      (cx + 8, tops_s + 13 + (chh - 13 - BODY) // 2))
+
+        # ── 主页 app dock (设置·APP 启用): 1/2/3/0 直开, 方向键移光标,
+        #    Enter 打开; 溢出右侧 +N 计数 ──
+        if dock:
+            y0 = M + BODY_H + 2                     # 121 (底栏 y=148 之上)
+            x = M
+            dsel = max(0, min(self.dsel, len(dock) - 1))
+            for i, (tid, name) in enumerate(dock):
+                bw = textw(name, 12) + (30 if i < 4 else 18)
+                if x + bw > W - M and i < len(dock) - 1:
+                    text(surf, "+%d" % (len(dock) - i), 12, dim,
+                         (W - M, y0 + 4), right=True)
+                    break
+                sel = i == dsel
+                rr = pygame.Rect(x, y0, bw, 20)
+                pygame.draw.rect(surf, self.card(0), rr, border_radius=5)
+                pygame.draw.rect(surf, acc if sel else border, rr,
+                                 2 if sel else 1, border_radius=5)
+                bx = x + 5
+                if i < 4:                           # 前 4 卡标直开数字键
+                    text(surf, "1230"[i], 10, acc, (bx, y0 + 5))
+                    bx += 13
+                text(surf, name, 12, hi if sel else soft, (bx, y0 + 4))
+                x += bw + 4
 
     FIN_TABS = ["自选股", "指数", "商品"]
 
@@ -9346,11 +9493,13 @@ class App:
         border = self.th("border")
         # 无信息栏, 卡片满屏: 四边距离 = 行列间距 (4px)
         cols, gap, edge = TOOL_GRID, 4, 4
-        n = len(TOOL_APPS)
+        apps = self._apps_tools()          # APP 页签过滤 (设置锁定在列)
+        n = len(apps)
+        self.tsel = max(0, min(self.tsel, n - 1))
         rows = (n + cols - 1) // cols
         cw = (W - edge * 2 - gap * (cols - 1)) // cols
         ch = (H - edge * 2 - gap * (rows - 1)) // rows
-        for i, (tid, name) in enumerate(TOOL_APPS):
+        for i, (tid, name) in enumerate(apps):
             r, c = divmod(i, cols)
             x = edge + c * (cw + gap)
             y = edge + r * (ch + gap)
@@ -9359,7 +9508,8 @@ class App:
             pygame.draw.rect(surf, self.card(0), rect, border_radius=5)
             pygame.draw.rect(surf, acc if sel else border, rect,
                              2 if sel else 1, border_radius=5)
-            text(surf, str((i + 1) % 10), 10, acc, (x + 5, y + 3))
+            if i < 10:                     # 第 10 卡占 0 键, 更多不标数字
+                text(surf, str((i + 1) % 10), 10, acc, (x + 5, y + 3))
             textc(surf, name, 15, hi if sel else soft, x + cw // 2,
                   y + (ch - 15) // 2)
 

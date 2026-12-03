@@ -1791,6 +1791,128 @@ def test_settings_app():
     print("settings app OK (tabs/key popup 0600/toggle/remind/theme apply)")
 
 
+def test_app_tab():
+    """设置·APP 页签: app 全表 (排序/主页 dock 显隐/工具网格显隐) +
+    主页 dock 键流 (1/2/3/0 直开, 方向键光标, Enter 打开, 无 dock 翻页)."""
+    import oneapp as dash
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    canvas = pygame.Surface((dash.W, dash.H))
+    tmp = tempfile.mkdtemp(prefix="oneapp")
+    dash.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+    app = dash.App(FakeNet())
+    app.tool = "set"
+    # 缺省: 4 页签 APP 收尾; 全表 = TOOL_APPS + mail 共 11
+    assert app.SET_TABS == ("卡片", "账户", "主题", "APP")
+    app.set_tab = 3
+    rows = app._set_rows()
+    assert [r[0] for r in rows] == \
+        ["app:%s" % t for t, _ in dash.TOOL_APPS] + ["app:mail"]
+    assert rows[0][1] == "1·汇率" and rows[-1][1] == "11·邮件"
+    # 缺省: 主页全隐, 工具全显 (mail 不在网格 — 2026-11-16 定版)
+    assert app._apps_home() == []
+    assert [t for t, _ in app._apps_tools()] == [t for t, _ in dash.TOOL_APPS]
+    app.draw(canvas)                          # APP 页签渲染冒烟 (双胶囊)
+    # Enter = 主页 dock 开/关 (music)
+    app.set_sel = [r[0] for r in rows].index("app:music")
+    app.key(pygame.K_RETURN)
+    assert app.cfg["apps"]["home"]["music"] is True
+    assert [t for t, _ in app._apps_home()] == ["music"]
+    app.key(pygame.K_RETURN)
+    assert app._apps_home() == []
+    app.key(pygame.K_RETURN)                  # 再开 (dock 键流要用)
+    assert [t for t, _ in app._apps_home()] == ["music"]
+    # T = 工具 显/隐; 设置锁定在网格 (APP 页签唯一入口)
+    app.set_sel = [r[0] for r in rows].index("app:set")
+    app.key(pygame.K_t)
+    assert app._apps_tools()[-1][0] == "set" and app.osd[0].startswith("设置")
+    app.set_sel = [r[0] for r in rows].index("app:music")
+    app.key(pygame.K_t)
+    assert "music" not in [t for t, _ in app._apps_tools()]
+    app.draw(canvas)                          # 过滤后网格渲染冒烟 (9 卡)
+    app.key(pygame.K_t)
+    assert "music" in [t for t, _ in app._apps_tools()]
+    # W/S = 全表排序 (光标跟随, 边界不动)
+    rows = app._set_rows()
+    app.set_sel = [r[0] for r in rows].index("app:music")
+    app.key(pygame.K_w)                       # 音乐上移: 与计时器换位
+    order = [t for t, _ in app._apps_all()]
+    assert order[4] == "music" and order[5] == "timer"
+    assert app._set_rows()[app.set_sel][0] == "app:music"   # 光标跟随
+    app.key(pygame.K_s)
+    order = [t for t, _ in app._apps_all()]
+    assert order[4] == "timer" and order[5] == "music"
+    app.set_sel = 0                           # 表首 W 不动
+    app.key(pygame.K_w)
+    assert [t for t, _ in app._apps_all()][0] == "fx"
+    app.set_sel = 10                          # 表尾 S 不动
+    app.key(pygame.K_s)
+    assert [t for t, _ in app._apps_all()][10] == "mail"
+    import json as json_mod
+    disk = json_mod.load(open(dash.SETTINGS_FILE))
+    assert disk["apps"]["order"][0] == "fx"   # 落盘 0600 settings.json
+    assert disk["apps"]["home"].get("music") is True
+    # 归一: 未知 id 丢弃, 缺失 id 按缺省顺序补尾
+    app.cfg["apps"] = {"order": ["music", "bogus", "fx"],
+                       "home": {"music": True}}
+    order, home, tools = app._apps_norm()
+    assert order[0] == "music" and order[1] == "fx" and len(order) == 11
+    assert "bogus" not in order and home == {"music": True}
+    # 工具网格过滤 + 数字直开重排: music 隐 → 9 卡, 0 键无动作
+    app.cfg["apps"] = {"order": ["music", "fx", "unit", "cal", "lot",
+                                 "timer", "tv", "stack", "sched", "set",
+                                 "mail"],
+                       "home": {"music": True}, "tools": {"music": False}}
+    app.tool = None                           # 关设置工具 (排序测试后遗留)
+    app.page = 5
+    app.tsel = 0
+    app.key(pygame.K_1)                       # 网格第 1 卡 = fx
+    assert app.tool == "fx"
+    app.key(pygame.K_ESCAPE)
+    app.key(pygame.K_9)                       # 9 卡第 9 = set
+    assert app.tool == "set"
+    app.key(pygame.K_ESCAPE)
+    app.key(pygame.K_0)                       # 不足 10 卡 → 0 键无动作
+    assert app.tool is None
+    # 主页 dock: 1/2/3/0 直开 + 方向键光标 + Enter; 有 dock 方向键不翻页
+    app.cfg["apps"] = {"order": list(dash.APP_NAMES),
+                       "home": {"fx": True, "unit": True, "cal": True,
+                                "music": True, "sched": True},
+                       "tools": {}}
+    app.tool = None
+    app.page = 0
+    app.dsel = 0
+    dock = app._apps_home()                   # dock 按全表序过滤
+    assert [t for t, _ in dock] == ["fx", "unit", "cal", "music", "sched"]
+    app.draw(canvas)                          # dock 渲染冒烟 (卡区缩 115)
+    app.key(pygame.K_2)                       # 2 → 第 2 卡 unit
+    assert app.tool == "unit"
+    app.key(pygame.K_ESCAPE)
+    app.key(pygame.K_0)                       # 0 → 第 4 卡 music
+    assert app.tool == "music"
+    app.key(pygame.K_ESCAPE)
+    app.page = 0
+    app.dsel = 0
+    app.key(pygame.K_RIGHT)                   # 有 dock: → 移光标不翻页
+    assert app.page == 0 and app.dsel == 1
+    app.key(pygame.K_LEFT)
+    app.key(pygame.K_LEFT)
+    assert app.dsel == 0                      # 表首钳制
+    app.key(pygame.K_RETURN)                  # Enter 打开光标卡 fx
+    assert app.tool == "fx"
+    app.key(pygame.K_ESCAPE)
+    # 无 dock: 方向键翻页 (原行为回归; 想法页 ← 移光标, Esc 回主页)
+    app.cfg["apps"] = {"order": list(dash.APP_NAMES), "home": {},
+                       "tools": {}}
+    app.page = 0
+    app.key(pygame.K_RIGHT)
+    assert app.page == 1
+    app.key(pygame.K_ESCAPE)
+    assert app.page == 0
+    app.draw(canvas)                          # 无 dock 渲染冒烟 (卡区 137)
+    print("app tab OK (rows/home toggle/tools toggle+lock/order/persist/"
+          "norm/grid refilter/dock keys/page flip regression)")
+
 
 def test_cloud():
     """想法云同步: 设置行/云配置保存→ping/文字上云幂等/删除联动 cdel/
@@ -5233,6 +5355,7 @@ if __name__ == "__main__":
     test_mail_utf7()
     test_mail_accounts()
     test_settings_app()
+    test_app_tab()
     test_cloud()
     test_kv_sync()
     test_news_settings()
