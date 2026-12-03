@@ -13,6 +13,7 @@
 """
 
 import colorsys
+import functools
 import math
 import random
 import time
@@ -74,6 +75,7 @@ def mix(c, t, f):
     return tuple(int(round(a + (b - a) * f)) for a, b in zip(c[:3], t[:3]))
 
 
+@functools.lru_cache(maxsize=1024)   # 每帧逐层取色: 同 (色相, 层号) 直接查表
 def layer_rgb(hue, i, flash=0.0):
     """第 i 层三面色 (顶 / 左 / 右) — 色相 hue+4i, 顶面最亮右侧最暗 (三面立方
     体积感); flash>0 整体向白闪 (放置/完美反馈)."""
@@ -203,7 +205,10 @@ class Game:
             if sp["t"] < SPARK_T:
                 keep.append(sp)
         self.sparks = keep
-        self.cam += ((len(self.layers) - 1) - self.cam) * min(1.0, dt * 6.0)
+        tgt = len(self.layers) - 1
+        self.cam += (tgt - self.cam) * min(1.0, dt * 6.0)
+        if abs(tgt - self.cam) < 0.004:       # ≈0.06px: 落位, 静止后精灵不再换相位
+            self.cam = tgt
         self.flash = max(0.0, self.flash - dt * 3.5)
         if self.ring is not None:
             self.ring["t"] += dt

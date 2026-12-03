@@ -5068,7 +5068,7 @@ def test_stack():
         app.draw(canvas)                                  # 标题态渲染
         assert app.fps_target() == 10                     # 静止页 10fps
         app.key(pygame.K_RETURN)                          # 开局
-        assert st.state == "play" and app.fps_target() == dash.App.STACK_FPS == 30
+        assert st.state == "play" and app.fps_target() == dash.App.STACK_FPS == 60
         st.grace = 0.0
         st.placed_rt = 0.0
         st.pos = st.layers[-1]["x"]
@@ -5103,7 +5103,7 @@ def test_stack():
         st.pos = -5.0
         app.key(pygame.K_RETURN)                          # 放太早掉落 = 破纪录
         assert st.state == "over" and st.record and st.best == 7
-        assert app.fps_target() == 30                     # 碎块还在掉
+        assert app.fps_target() == 60                     # 碎块还在掉
         for _ in range(400):                              # 掉完 → 回 10fps
             st.step(1 / 30.0)
         assert not st.pieces and app.fps_target() == 10
@@ -5142,10 +5142,72 @@ def test_stack():
             for lab in labs:
                 hx += dash.textw(lab, 12) + dash.textw("我", 12)
             assert hx - dash.textw("我", 12) + 6 < dash.W - dash.textw("Esc 退出", 13) - 10
+        # 精灵渲染: 边缘真抗锯齿 (半透明过渡像素) / 缓存复用 / 半像素相位 / 闪光不增缓存
+        # / 相机落位 / 环与火花缓存 / 淘汰上限 / 极薄碎块
+        app.theme_idx = 0
+        st.start()
+        app._stack_drain()
+        for i in range(6):
+            st.grace = 0.0
+            st._place(st.layers[-1][st.axis] + (0.0 if i == 3 else 0.4))
+            app._stack_drain()
+        for _ in range(120):                             # 特效/碎块散尽 + 相机落位
+            st.step(1 / 30.0)
+        assert st.cam == len(st.layers) - 1 and not st.pieces and st.ring is None
+        st.flash = 0.0
+        app.draw(canvas)
+        spr = app._st_spr
+        n0 = len(spr)
+        for _ in range(3):
+            app.draw(canvas)
+        assert len(spr) == n0                             # 静止帧只贴图, 不新建精灵
+        key = next(k for k in spr if not k[3] and k[2] != dash.App._ST_WHITE)
+        sp0, x0, y0 = spr[key]
+        got = app._stack_sprite(key[0], key[1], key[2])
+        assert got[0] is sp0 and got[1:] == (x0, y0)      # 同键复用同一精灵
+        assert sp0.get_flags() & pygame.SRCALPHA
+        part = pygame.mask.from_surface(sp0, 0).count() - \
+            pygame.mask.from_surface(sp0, 254).count()
+        assert part > 30, part                            # 边缘过渡像素 (硬边 = 0)
+        assert sp0.get_size()[0] <= 95 and sp0.get_size()[1] <= 80
+        sph = app._stack_sprite(key[0], key[1], key[2], True)
+        assert sph[0] is not sp0 and sph[0].get_size() == sp0.get_size() \
+            and sph[1:] == (x0, y0)                       # 半像素相位: 同尺寸, 内容下移 0.5px
+        nh = len(spr)
+        for c in range(1, 10):                            # 相机缓动途中两相位都会用到
+            st.cam = len(st.layers) - 1 - c * 0.1
+            app.draw(canvas)
+        assert any(k[3] for k in spr) and len(spr) >= nh
+        st.cam = len(st.layers) - 1
+        L = st.layers[-1]
+
+        def top_px():
+            sc = app._stack_scene()
+            px, py = S.proj(L["x"], len(st.layers), L["z"], dash.App.STACK_S,
+                            dash.W // 2, dash.App.STACK_CY, st.cam)
+            return sc.get_at((int(round(px)), int(round(py))))[:3]
+        c0 = top_px()
+        st.flash = 1.0
+        app.draw(canvas)
+        assert min(top_px()) > min(c0) + 60              # 顶层闪光 = 同形白精灵叠加变亮
+        for f in (0.8, 0.6, 0.4, 0.2):
+            st.flash = f
+            app.draw(canvas)
+        whites = [k for k in spr if k[2] == dash.App._ST_WHITE]
+        assert 1 <= len(whites) <= 2                      # 闪光逐帧淡出只换 alpha, 不建新精灵
+        st.flash = 0.0
+        r1 = app._stack_ring(30.0, 16.0)              # 半径 2px 量化: 同档复用
+        assert app._stack_ring(30.4, 16.9) is r1 and app._stack_ring(31.5, 16.0) is not r1 \
+            and app._stack_dot(3) is app._stack_dot(3)
+        for _ in range(100):                              # 淘汰: 缓存不超上限
+            app._stack_sprite(0.5 + _ * 0.01, 0.5, ((10, 20, 30),) * 3)
+        assert len(app._st_spr) <= 128
+        thin = app._stack_sprite(0.02, 2.0, ((10, 20, 30),) * 3)[0]
+        assert thin.get_width() >= 1 and thin.get_height() >= 1
     finally:
         dash.App._stack_play = orig_play
-    print("stack OK  (geometry/cut/perfect-grow/miss/backdate/debounce/"
-          "sfx/grid/frame/save/render)")
+    print("stack OK  (geometry/cut/perfect-grow/miss/backdate/debounce/sfx/grid/"
+          "frame/save/render/sprites)")
 
 
 if __name__ == "__main__":

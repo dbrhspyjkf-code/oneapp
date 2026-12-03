@@ -24,6 +24,8 @@ M5Stack CardputerZero (320×170) 的 pygame 工具箱 app。**零本地服务依
 最高分 `stack.json`; 纯本地无数据源。时机判定用 evdev 按键时间戳回溯到按下
 瞬间 (主循环帧延迟不吃判定); 音效纯 Python 合成 wav 经 pygame.mixer 进程内播
 (设备实测比逐次起 paplay 早 ~220ms; 无 mixer 环境回落 paplay/ffplay)。
+方块按 4× 超采样预渲染成抗锯齿精灵 (尺寸/颜色缓存, 放下的层复用滑块精灵,
+每帧只贴图 ≈4.5ms), 相机缓动竖向半像素相位; 游戏态 60fps, 其余 10fps。
 
 音乐 app: 本地曲库 (mp3/flac/wav) + QQ 音乐 / 网易云**直连协议**
 (musrc.py 自实现 weapi/eapi, 扫码绑定, 歌词走 LRCLIB+网易兜底);

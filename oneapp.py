@@ -7774,7 +7774,7 @@ class App:
     STACK_TOP, STACK_BOT = 22, 148       # 场景区: 上方信息带 / 下方工具底栏之间
     STACK_S = 18.0                       # 比例: 每世界单位的屏幕像素
     STACK_CY = 64.0                      # 塔顶滑块中心在场景内的 y (场景坐标)
-    STACK_FPS = 30                       # 堆塔滑块/碎块在动时的主循环帧率 (其余 10fps)
+    STACK_FPS = 60                       # 堆塔滑块/碎块在动时的主循环帧率 (其余 10fps; 精灵贴图后每帧 ~4.5ms 撑得住)
 
     def stack_key(self, k, ch="", ts=0.0):
         """Enter/空格 放下 (标题/结束态 = 开局) · R 重开 · M 音效开关.
@@ -9666,8 +9666,11 @@ class App:
             textc(surf, "%d分" % mn, 9, acc if on else soft, r.centerx, r.y + 2)
         self.tool_foot(surf, ("Enter 播/停", "r 重置", "←→ ±1分", "↑↓ ±10s"))
 
-    # ── 工具·堆塔 (场景: 等距投影直画 320×126, 棱线 aalines 抗锯齿 — 2× 超采样
-    #    +smoothscale 在 CM0 实测 19ms/帧, 直画约一半) ──
+    # ── 工具·堆塔 (场景: 等距投影 320×126; 方块 = 4× 超采样预渲染的抗锯齿精灵, 每帧
+    #    只贴图 — 1× 直画 polygon 是硬边, aalines 只救 1px 线, 斜边仍见台阶) ──
+    STACK_SS = 4                         # 方块精灵超采样倍率 (边缘 4×4 = 16 级过渡)
+    _ST_WHITE = ((255, 255, 255),) * 3
+
     def _stack_bg(self):
         """场景背景 (按主题缓存): hero 掺 accent 35% → hero → track 三段竖向
         渐变 (car-dash 堆塔三段渐变同款氛围)."""
@@ -9684,27 +9687,99 @@ class App:
             self._st_bg, self._st_bg_key = bg, self.theme_idx
         return self._st_bg
 
-    @staticmethod
-    def _stack_box(surf, x, y, z, w, d, cols, s, cx, cy, cam):
-        """画一个等距长方体: 顶/左/右三面填充 + 棱线抗锯齿描边 (外轮廓六边形
-        + 顶/侧两交界 + 前棱)."""
-        P = stackmod.proj
-        top, left, right = stackmod.box_faces(x, y, z, w, d)
-        polys = [[P(a, b, c, s, cx, cy, cam) for a, b, c in q]
-                 for q in (top, left, right)]
-        for poly, col in zip(polys, cols):
-            pygame.draw.polygon(surf, col, poly)
-        edge = tuple(int(c * 0.45) for c in cols[2])
-        A, B, C, D = polys[0]                 # 顶面四点: 顶 / 右 / 底 / 左
-        pygame.draw.aalines(surf, edge, True,
-                            [A, B, polys[2][2], polys[2][3], polys[1][3], D])
-        pygame.draw.aaline(surf, edge, B, C)  # 顶 / 右面 交界
-        pygame.draw.aaline(surf, edge, C, D)  # 顶 / 左面 交界
-        pygame.draw.aaline(surf, edge, C, polys[2][3])   # 前棱 (左右面交界)
+    def _stack_sprite(self, w, d, cols, half=False):
+        """等距长方体 → 抗锯齿精灵: 以 4× 画三面 + 棱线再 smoothscale 缩回. 按
+        (尺寸, 颜色) 缓存 — 放下的层直接复用滑块精灵. half = 内容下移半像素的
+        相位变体 (相机缓动时竖向 0.5px 步进, 不整像素跳). 返回 (精灵, x0, y0):
+        (x0, y0) = 精灵左上角相对「盒中心投影点」的偏移."""
+        key = (round(w, 4), round(d, 4), cols, half)
+        cache = self.__dict__.setdefault("_st_spr", {})
+        sp = cache.get(key)
+        if sp is None:
+            SS, s = self.STACK_SS, self.STACK_S
+            polys = [[stackmod.proj(a, b, c, s, 0.0, 0.0, 0.0) for a, b, c in q]
+                     for q in stackmod.box_faces(0.0, 0.0, 0.0, w, d)]
+            xs = [p[0] for q in polys for p in q]
+            ys = [p[1] for q in polys for p in q]
+            m = 3                                   # 描边 + 抗锯齿边余量
+            x0, y0 = int(math.floor(min(xs))) - m, int(math.floor(min(ys))) - m
+            w1 = int(math.ceil(max(xs))) + m + 1 - x0
+            h1 = int(math.ceil(max(ys))) + m + 1 - y0
+            edge = tuple(int(c * 0.45) for c in cols[2])
+            big = pygame.Surface((w1 * SS, h1 * SS), pygame.SRCALPHA)
+            big.fill(edge + (0,))                    # 透明底取描边色: 缩回后边缘不发黑
+            dy = SS // 2 if half else 0
+            top, left, right = [[((p[0] - x0) * SS, (p[1] - y0) * SS + dy)
+                                 for p in q] for q in polys]
+            for poly, col in zip((top, left, right), cols):
+                pygame.draw.polygon(big, col + (255,), poly)
+            pygame.draw.polygon(big, edge + (255,),
+                                [top[0], top[1], right[2], right[3], left[3], top[3]],
+                                SS)                # 外轮廓 1px
+            for a, b in ((top[1], top[2]), (top[2], top[3]), (top[2], right[3])):
+                pygame.draw.line(big, edge + (255,), a, b, SS - 1)   # 顶/侧交界 + 前棱
+            sp = (pygame.transform.smoothscale(big, (w1, h1)), x0, y0)
+            if len(cache) >= 128:                    # 满了淘汰最旧一半 (dict 保插入序)
+                for k in list(cache)[:64]:
+                    del cache[k]
+            cache[key] = sp
+        return sp
+
+    def _stack_put(self, sc, x, y, z, w, d, cols, s, cx, cy, cam, alpha=255):
+        """把一个盒贴到场景: 横向取整, 竖向按 0.5px 相位选精灵. alpha<255 = 同形
+        白精灵叠一层 (顶层闪光淡出)."""
+        px, py = stackmod.proj(x, y, z, s, cx, cy, cam)
+        k = math.floor(py)
+        f = py - k
+        if f >= 0.75:
+            k += 1
+        sp, x0, y0 = self._stack_sprite(w, d, cols, 0.25 <= f < 0.75)
+        if alpha < 255:
+            sp.set_alpha(alpha)
+        sc.blit(sp, (int(round(px)) + x0, k + y0))
+
+    def _stack_ring(self, rx, ry):
+        """完美扩散环精灵 (顶面平面内的圆 = 等距椭圆; 4× 超采样双圈描边缩回),
+        半径取整缓存 — 环 0.6s 寿命内逐帧变大."""
+        rx = max(3, int(round(rx / 2.0)) * 2)         # 2px 量化: 环寿命内少建一半精灵
+        ry = max(2, int(round(ry / 2.0)) * 2)
+        cache = self.__dict__.setdefault("_st_ring", {})
+        sp = cache.get((rx, ry))
+        if sp is None:
+            SS = self.STACK_SS
+            w1, h1 = rx * 2 + 4, ry * 2 + 4
+            big = pygame.Surface((w1 * SS, h1 * SS), pygame.SRCALPHA)
+            big.fill((255, 255, 255, 0))
+            for rr, aa in ((1.0, 255), (0.8, 170)):     # 主环 + 内圈渐淡
+                pts = [(w1 * SS / 2.0 + rx * SS * rr * math.cos(i * math.pi / 32),
+                        h1 * SS / 2.0 + ry * SS * rr * math.sin(i * math.pi / 32))
+                       for i in range(64)]
+                pygame.draw.polygon(big, (255, 255, 255, aa), pts, SS)
+            sp = pygame.transform.smoothscale(big, (w1, h1))
+            if len(cache) >= 32:
+                for k in list(cache)[:16]:
+                    del cache[k]
+            cache[(rx, ry)] = sp
+        return sp
+
+    def _stack_dot(self, n):
+        """n×n 抗锯齿圆点精灵 (完美火花), 按尺寸缓存."""
+        cache = self.__dict__.setdefault("_st_dot", {})
+        sp = cache.get(n)
+        if sp is None:
+            SS = self.STACK_SS
+            big = pygame.Surface((n * SS, n * SS), pygame.SRCALPHA)
+            big.fill((255, 250, 220, 0))
+            c, r = n * SS / 2.0, n * SS / 2.0 - 0.5
+            pygame.draw.polygon(big, (255, 250, 220, 255),
+                                [(c + r * math.cos(i * math.pi / 12),
+                                  c + r * math.sin(i * math.pi / 12)) for i in range(24)])
+            sp = cache[n] = pygame.transform.smoothscale(big, (n, n))
+        return sp
 
     def _stack_scene(self):
-        """场景面 (320×场景高): 背景 → 星点 → 塔 (自下而上) → 碎块 → 滑块 →
-        完美特效. 碎块永远在塔的 +x/+z 侧 (滑块只朝正向走), 故塔后画即在前."""
+        """场景面 (320×场景高): 背景 → 星点 → 塔 (自下而上) → 顶层闪光 → 碎块 →
+        滑块 → 完美特效. 碎块永远在塔的 +x/+z 侧 (滑块只朝正向走), 故塔后画即在前."""
         g = self.st
         w, h = W, self.STACK_BOT - self.STACK_TOP
         s = self.STACK_S
@@ -9728,36 +9803,34 @@ class App:
         n = len(g.layers)
         for i in range(max(0, n - 14), n):
             L = g.layers[i]
-            self._stack_box(sc, L["x"], i + 0.5, L["z"], L["w"], L["d"],
-                            stackmod.layer_rgb(hue, i,
-                                               g.flash if i == n - 1 else 0.0),
-                            s, cx, cy, cam)
+            self._stack_put(sc, L["x"], i + 0.5, L["z"], L["w"], L["d"],
+                            stackmod.layer_rgb(hue, i), s, cx, cy, cam)
+        if g.flash > 0.0:                  # 顶层闪光: 同形白精灵叠一层, 随 flash 淡出
+            L = g.layers[-1]
+            self._stack_put(sc, L["x"], n - 0.5, L["z"], L["w"], L["d"],
+                            self._ST_WHITE, s, cx, cy, cam,
+                            alpha=int(255 * 0.85 * min(1.0, g.flash)))
         for p in g.pieces:
-            self._stack_box(sc, p["x"], p["y"], p["z"], p["w"], p["d"],
+            self._stack_put(sc, p["x"], p["y"], p["z"], p["w"], p["d"],
                             stackmod.layer_rgb(hue, p["i"]), s, cx, cy, cam)
         mv = g.mover()
         if mv:
-            self._stack_box(sc, mv[0], mv[1], mv[2], mv[3], mv[4],
+            self._stack_put(sc, mv[0], mv[1], mv[2], mv[3], mv[4],
                             stackmod.layer_rgb(hue, n), s, cx, cy, cam)
         ring = g.ring
-        if ring is not None:                  # 完美扩散环: 顶面平面内的圆 = 等距椭圆
+        if ring is not None:               # 完美扩散环
             u = ring["t"] / stackmod.RING_T
             rad = ring["r"] * (1.0 + 1.8 * u)
             px, py = stackmod.proj(ring["x"], ring["y"], ring["z"], s, cx, cy, cam)
-            rx, ry = stackmod.ISO_X * s * rad, stackmod.ISO_Y * s * rad
-            rw, rh = int(rx * 2) + 6, int(ry * 2) + 6
-            tmp = pygame.Surface((rw, rh), pygame.SRCALPHA)
-            a = int(230 * (1 - u) ** 2)
-            for k, aa in ((0, a), (1, a * 2 // 3)):    # 主环 + 内圈渐淡
-                pts = [(rw / 2.0 + (rx - k) * math.cos(i * math.pi / 16),
-                        rh / 2.0 + (ry - k) * math.sin(i * math.pi / 16))
-                       for i in range(32)]
-                pygame.draw.aalines(tmp, (255, 255, 255, aa), True, pts)
-            sc.blit(tmp, (int(px) - rw // 2, int(py) - rh // 2))
-        for sp in g.sparks:                   # 完美火花: 缩小到没 (无 alpha 路径)
+            sp = self._stack_ring(stackmod.ISO_X * s * rad, stackmod.ISO_Y * s * rad)
+            sp.set_alpha(int(230 * (1 - u) ** 2))
+            sc.blit(sp, (int(round(px)) - sp.get_width() // 2,
+                         int(round(py)) - sp.get_height() // 2))
+        for sp in g.sparks:                # 完美火花: 后半程缩成小点
             px, py = stackmod.proj(sp["x"], sp["y"], sp["z"], s, cx, cy, cam)
-            r = max(1, int(2.4 * (1.0 - sp["t"] / stackmod.SPARK_T)))
-            sc.fill((255, 250, 220), (int(px) - r // 2, int(py) - r // 2, r, r))
+            dot = self._stack_dot(3 if sp["t"] < stackmod.SPARK_T * 0.5 else 2)
+            sc.blit(dot, (int(round(px)) - dot.get_width() // 2,
+                          int(round(py)) - dot.get_height() // 2))
         return sc
 
     def _stack_card(self, surf, r, acc):
