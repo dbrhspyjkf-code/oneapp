@@ -1823,31 +1823,36 @@ def test_app_tab():
     app.key(pygame.K_RETURN)                  # 再开 (dock 键流要用)
     assert [t for t, _ in app._apps_home()] == ["music"]
     # T = 工具 显/隐; 设置锁定在网格 (APP 页签唯一入口)
-    app.set_sel = [r[0] for r in rows].index("app:set")
+    # (music 已进主页块, 行序变了 — 每次都用重算后的 rows 定位)
+    app.set_sel = [r[0] for r in app._set_rows()].index("app:set")
     app.key(pygame.K_t)
     assert app._apps_tools()[-1][0] == "set" and app.osd[0].startswith("设置")
-    app.set_sel = [r[0] for r in rows].index("app:music")
+    app.set_sel = [r[0] for r in app._set_rows()].index("app:music")
     app.key(pygame.K_t)
     assert "music" not in [t for t, _ in app._apps_tools()]
     app.draw(canvas)                          # 过滤后网格渲染冒烟 (9 卡)
     app.key(pygame.K_t)
     assert "music" in [t for t, _ in app._apps_tools()]
-    # W/S = 全表排序 (光标跟随, 边界不动)
+    # W/S = 分组视图内排序 (主页块/工具块各自排, 块序 = dock 序/网格序,
+    # 跨分隔线不动; 2026-12-04 分组定版). 开 fx 凑两个主页块成员:
+    app.cfg["apps"]["home"]["fx"] = True
     rows = app._set_rows()
+    assert [r[0] for r in rows][:2] == ["app:fx", "app:music"]   # 主页块在前
     app.set_sel = [r[0] for r in rows].index("app:music")
-    app.key(pygame.K_w)                       # 音乐上移: 与计时器换位
-    order = [t for t, _ in app._apps_all()]
-    assert order[4] == "music" and order[5] == "timer"
+    app.key(pygame.K_w)                       # 块内上移: 与 fx 换位
+    assert [t for t, _ in app._apps_grouped()][:2] == ["music", "fx"]
     assert app._set_rows()[app.set_sel][0] == "app:music"   # 光标跟随
-    app.key(pygame.K_s)
-    order = [t for t, _ in app._apps_all()]
-    assert order[4] == "timer" and order[5] == "music"
-    app.set_sel = 0                           # 表首 W 不动
-    app.key(pygame.K_w)
-    assert [t for t, _ in app._apps_all()][0] == "fx"
+    app.key(pygame.K_s)                       # S 换回
+    assert [t for t, _ in app._apps_grouped()][:2] == ["fx", "music"]
+    app.key(pygame.K_s)                       # music 已是块尾 → 跨线不动
+    assert [t for t, _ in app._apps_grouped()][:2] == ["fx", "music"]
     app.set_sel = 10                          # 表尾 S 不动
     app.key(pygame.K_s)
-    assert [t for t, _ in app._apps_all()][10] == "mail"
+    assert [t for t, _ in app._apps_grouped()][10] == "mail"
+    app.set_sel = [r[0] for r in app._set_rows()].index("app:unit")
+    app.key(pygame.K_s)                       # 工具块内: unit 与 cal 换位
+    torder = [t for t, _ in app._apps_tools()]
+    assert torder[1] == "cal" and torder[2] == "unit"
     import json as json_mod
     disk = json_mod.load(open(dash.SETTINGS_FILE))
     assert disk["apps"]["order"][0] == "fx"   # 落盘 0600 settings.json
@@ -1882,9 +1887,9 @@ def test_app_tab():
     app.tool = None
     app.page = 0
     app.dsel = 0
-    dock = app._apps_home()                   # dock 按全表序过滤
+    dock = app._apps_home()                   # dock 按全表序过滤 (= 主页块序)
     assert [t for t, _ in dock] == ["fx", "unit", "cal", "music", "sched"]
-    app.draw(canvas)                          # dock 渲染冒烟 (卡区缩 115)
+    app.draw(canvas)                          # dock 渲染冒烟 (底栏位一行)
     app.key(pygame.K_2)                       # 2 → 第 2 卡 unit
     assert app.tool == "unit"
     app.key(pygame.K_ESCAPE)
@@ -1928,10 +1933,16 @@ def test_app_dock_max():
     app.set_tab = 3
     rows = app._set_rows()
     # 上限: 依次开 6 个 → 第 7 个拒绝 (OSD 提示, 不落盘); 关 1 个让位后可进
+    # (开一个行就跳到主页块, 每轮重算 rows 取新索引; 光标随 app 跳组)
     for tid in ("fx", "unit", "cal", "lot", "timer", "music"):
+        rows = app._set_rows()
         app.set_sel = [r[0] for r in rows].index("app:%s" % tid)
         app.key(pygame.K_RETURN)
+        assert app._set_rows()[app.set_sel][0] == "app:%s" % tid
     assert len(app._apps_home()) == 6
+    assert [t for t, _ in app._apps_home()] == \
+        ["fx", "unit", "cal", "lot", "timer", "music"]   # 主页块 = dock 序
+    rows = app._set_rows()
     app.set_sel = [r[0] for r in rows].index("app:tv")
     app.key(pygame.K_RETURN)
     assert app.osd[0] == "主页最多 %d 个, 请先关一个" % dash.DOCK_MAX
@@ -1940,12 +1951,23 @@ def test_app_dock_max():
     import json as json_mod
     disk = json_mod.load(open(dash.SETTINGS_FILE))
     assert not disk["apps"]["home"].get("tv")          # 拒绝即不落盘
+    rows = app._set_rows()
     app.set_sel = [r[0] for r in rows].index("app:fx")  # 关 fx 让位
     app.key(pygame.K_RETURN)
     assert len(app._apps_home()) == 5
+    assert app._set_rows()[app.set_sel][0] == "app:fx"  # 光标仍在 fx 行
+    rows = app._set_rows()
     app.set_sel = [r[0] for r in rows].index("app:tv")
     app.key(pygame.K_RETURN)
     assert "tv" in [t for t, _ in app._apps_home()]
+    # 分组视图: 主页块 = 换算/万年历/彩票/计时器/音乐/电视, 关着的 fx
+    # 落工具块头部, 分隔线画在块间 (ri == n_home)
+    rows = app._set_rows()
+    labs = [r[1] for r in rows]
+    assert labs[:6] == ["1·换算", "2·万年历", "3·彩票", "4·计时器",
+                        "5·音乐", "6·电视"]
+    assert labs[6] == "7·汇率"                # fx = 工具块头
+    app.draw(canvas)                          # 分组分隔线渲染冒烟
     # 归一读钳: 手工 7 个 home (排序靠后的 tv 第 7) → 只留全表序前 6
     app.cfg["apps"] = {"order": list(dash.APP_NAMES),
                        "home": {"fx": True, "unit": True, "cal": True,
