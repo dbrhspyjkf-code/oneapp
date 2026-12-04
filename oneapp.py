@@ -5501,6 +5501,13 @@ class App:
                     if f and str(f.get("id", "")).startswith("c_"):
                         self.dialog = ("delnfeed", f["id"])
                 return True
+            if self.news_detail and (k == pygame.K_TAB or k == pygame.K_n):
+                # 详情换条 (2026-12-04 用户定版 TAB): TAB/N=下一条,
+                # Shift+N=上一条 (恢复 6f7e1155 语义 — 该笔 11-29 上过 live
+                # 但未进 git, 12-03 起的部署把它盖掉; TAB 详情态原无占用)
+                self.news_detail_step(-1 if (k == pygame.K_n
+                                             and ch == "N") else 1)
+                return True
             if k == pygame.K_s:                   # 进源设置 (列表态)
                 self.news_set = True
                 self.news_detail = None
@@ -9429,6 +9436,28 @@ class App:
         else:
             self.news_sel = max(0, min(n - 1, new))
 
+    def news_detail_step(self, d):
+        """详情换条: TAB/N=下一条, Shift+N=上一条. 当前源列表内步进,
+        光标/窗口跟随 (Esc 回列表即所见), 正文滚动复位; 越界出提示不动."""
+        items = self.news_items()
+        if not items:
+            return
+        new = self.news_sel + d
+        if new >= len(items):
+            self.osd = ("已是最后一条", time.monotonic() + 1.5)
+            return
+        if new < 0:
+            self.osd = ("已是第一条", time.monotonic() + 1.5)
+            return
+        if new >= self.news_scroll + 7:           # 越过窗口底 → 翻页 (move_news 同款)
+            self.news_scroll = min(self.news_scroll + 7,
+                                   max(0, len(items) - 7))
+        elif new < self.news_scroll:              # 越过窗口顶 → 上翻
+            self.news_scroll = max(0, self.news_scroll - 7)
+        self.news_sel = new
+        self.news_detail = items[new]
+        self.news_detail_scroll = 0
+
     def draw_news(self, surf):
         hi, soft, dim = self.th("hi"), self.th("soft"), self.th("dim")
         acc = self.th("accent")
@@ -9444,6 +9473,7 @@ class App:
             it = self.news_detail
             text(surf, "%s · %s" % (src_name, it.get("ts", "")), 11, dim,
                  (6, 2))
+            text(surf, "TAB 下条 · Esc 退", 9, dim, (W - 20, 4), right=True)
             t_lines = self._wrap_lines(it.get("t", ""), BODY, W - 12, 999)
             d_lines = self._wrap_lines(it.get("d", "") or "（无摘要）",
                                        BODY, W - 12, 999)

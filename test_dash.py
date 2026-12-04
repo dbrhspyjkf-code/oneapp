@@ -476,6 +476,44 @@ def test_render():
     assert app.page == 4, app.page
     app.key(pg.K_p, "P")                              # 大写 = 上翻
     assert app.page == 4 and app.news_detail is None
+    # 详情换条 (2026-12-04 用户定版 TAB): TAB/N=下一条, Shift+N=上一条,
+    # 越界出提示不动, 正文滚动复位
+    app.news_src_i = 0
+    its = app.news_items()
+    app.news_sel = 0
+    app.news_detail = its[0]
+    app.key(pg.K_TAB)
+    assert app.news_sel == 1 and app.news_detail is its[1] \
+        and app.news_detail_scroll == 0
+    app.key(pg.K_TAB)
+    assert app.news_sel == 1 and app.news_detail is its[1] \
+        and "已是最后一条" in app.osd[0]               # 尾部不越界
+    app.key(pg.K_n, "N")
+    assert app.news_sel == 0 and app.news_detail is its[0]   # Shift+N = 上一条
+    app.key(pg.K_n, "N")
+    assert app.news_sel == 0 and "已是第一条" in app.osd[0]  # 首条不越界
+    app.key(pg.K_n, "n")
+    assert app.news_sel == 1 and app.news_detail is its[1]   # N = 下一条
+    # 窗口跟随: 10 条假数据连按 TAB 越窗翻页 (钳 n-7); 列表态渲染冒烟
+    feed = (app.data.get("news") or {}).get("feeds", {}).get(
+        app.news_srcs()[0][0]) or {}
+    saved_items = feed.get("items")
+    feed["items"] = [{"t": "条目%d" % i, "d": "", "u": "", "ts": ""}
+                     for i in range(10)]
+    app.news_sel = 0
+    app.news_scroll = 0
+    app.news_detail = app.news_items()[0]
+    for _ in range(8):
+        app.key(pg.K_TAB)
+    assert app.news_sel == 8 and app.news_scroll == 3
+    app.news_detail_scroll = 3
+    app.key(pg.K_TAB)                     # 8→9 (窗 3..9 内仍有一条)
+    assert app.news_sel == 9 and app.news_detail_scroll == 0
+    app.key(pg.K_TAB)                     # 9 越界 → 提示不动
+    assert app.news_sel == 9 and "已是最后一条" in app.osd[0]
+    app.news_detail = None
+    app.draw(canvas)                      # 回列表: 光标 8 落窗 3..9 内可见
+    feed["items"] = saved_items           # 还原 demo 数据
     print("render OK (6 pages + dialog + ideas-local + fin + tools/news)")
 
 
