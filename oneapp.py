@@ -5673,8 +5673,11 @@ class App:
 
     def _app_home_toggle(self, tid):
         order, home, tools = self._apps_norm()
-        if home.get(tid, False):          # ON → OFF 随意
-            home[tid] = False
+        if home.get(tid, False):          # ON → OFF: OSD 反馈 (不再静默 —
+            home[tid] = False             #   2026-12-04 用户按已上主页的 app
+            self._apps_save(order, home, tools)  # 被「无声消失」困惑过)
+            self.osd = ("%s 已移出主页" % APP_NAMES[tid],
+                        time.monotonic() + 2)
         else:                             # OFF → ON 须 ≤DOCK_MAX 个
             if len([t for t in order if home.get(t)]) >= DOCK_MAX:
                 # 满员 → 替换模式 (2026-12-04 用户定版): 挑一个主页 app
@@ -5684,7 +5687,8 @@ class App:
                             "Esc 取消" % DOCK_MAX, time.monotonic() + 3)
                 return
             home[tid] = True
-        self._apps_save(order, home, tools)
+            self._apps_save(order, home, tools)
+            self.osd = ("%s 上主页" % APP_NAMES[tid], time.monotonic() + 2)
 
     def _app_home_swap(self, new, old):
         """替换模式成交: old 换下回工具块, new 占位上主页 (计数不变)."""
@@ -6138,9 +6142,13 @@ class App:
                        ("替换:%s 上主页 · 主页块 Enter 换下 · Esc 取消"
                         % APP_NAMES.get(self.app_swap, ""))
                        if tab == "APP" and self.app_swap
-                       else ("Enter 主页≤%d · T 工具 · W/S 排序" % DOCK_MAX
+                       else ("主页已满 · 工具块 Enter 换位"
                              if tab == "APP"
-                             else "←→ 切页 · ↑↓ 选 · Enter 确认"))
+                             and len(self._apps_home()) >= DOCK_MAX
+                             else ("Enter 主页≤%d · T 工具 · W/S 排序"
+                                   % DOCK_MAX
+                                   if tab == "APP"
+                                   else "←→ 切页 · ↑↓ 选 · Enter 确认")))
         # ── TAB 页签栏 ──
         tabs = self.SET_TABS
         tx = 6

@@ -1813,13 +1813,15 @@ def test_app_tab():
     assert app._apps_home() == []
     assert [t for t, _ in app._apps_tools()] == [t for t, _ in dash.TOOL_APPS]
     app.draw(canvas)                          # APP 页签渲染冒烟 (双胶囊)
-    # Enter = 主页 dock 开/关 (music)
+    # Enter = 主页 dock 开/关 (music) — 每次都有 OSD 反馈 (不再静默)
     app.set_sel = [r[0] for r in rows].index("app:music")
     app.key(pygame.K_RETURN)
     assert app.cfg["apps"]["home"]["music"] is True
     assert [t for t, _ in app._apps_home()] == ["music"]
+    assert app.osd[0] == "音乐 上主页"
     app.key(pygame.K_RETURN)
     assert app._apps_home() == []
+    assert app.osd[0] == "音乐 已移出主页"
     app.key(pygame.K_RETURN)                  # 再开 (dock 键流要用)
     assert [t for t, _ in app._apps_home()] == ["music"]
     # T = 工具 显/隐; 设置锁定在网格 (APP 页签唯一入口)
