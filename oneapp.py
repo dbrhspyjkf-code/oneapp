@@ -6138,17 +6138,23 @@ class App:
         border = self.th("border")
         self._cloud_qr_tick()                  # 扫码登录轮询 (2s 节流)
         tab = self.SET_TABS[self.set_tab]
-        self.tool_head(surf, "设置",
-                       ("替换:%s 上主页 · 主页块 Enter 换下 · Esc 取消"
-                        % APP_NAMES.get(self.app_swap, ""))
-                       if tab == "APP" and self.app_swap
-                       else ("主页已满 · 工具块 Enter 换位"
-                             if tab == "APP"
-                             and len(self._apps_home()) >= DOCK_MAX
-                             else ("Enter 主页≤%d · T 工具 · W/S 排序"
-                                   % DOCK_MAX
-                                   if tab == "APP"
-                                   else "←→ 切页 · ↑↓ 选 · Enter 确认")))
+        if tab == "APP":
+            n_home = len(self._apps_home())
+            hint = ("主页 %d/%d · 工具块 Enter 换位 · T 工具 · W/S 排序"
+                    % (n_home, DOCK_MAX) if n_home >= DOCK_MAX else
+                    "主页 %d/%d · Enter 上/下主页 · T 工具 · W/S 排序"
+                    % (n_home, DOCK_MAX))
+        else:
+            hint = "←→ 切页 · ↑↓ 选 · Enter 确认"
+        self.tool_head(surf, "设置", hint)
+        # 替换模式: 高亮横幅常驻 (不只 3s OSD — 2026-12-04 用户三轮试机
+        # 反馈: 状态必须长在脸上, 否则按着按着 dock 就被清空了)
+        if tab == "APP" and self.app_swap:
+            btxt = ("替换:%s 待上 · 主页块 Enter 换下 · Esc 取消"
+                    % APP_NAMES.get(self.app_swap, ""))
+            rr = pygame.Rect(64, 1, W - 64 - 4, 15)
+            pygame.draw.rect(surf, acc, rr, border_radius=5)
+            textc(surf, btxt, 10, hi, rr.centerx, 5)
         # ── TAB 页签栏 ──
         tabs = self.SET_TABS
         tx = 6
