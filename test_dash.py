@@ -166,6 +166,13 @@ def test_news_parse():
 <summary>内容摘要</summary></entry></feed>""".encode("utf-8")
     items = news_rss.parse_feed(atom)
     assert items[0]["t"] == "Atom 条目" and items[0]["u"] == "https://example.com/a"
+    # ai 源 = AIHOT + gzip (11-29 换源恢复): feed.xml 只发压缩体 (无
+    # gzip 头 406), 请求钉头 + 响应按魔数解压, 明文源回落原样
+    assert news_rss.FEEDS["ai"]["url"] == "https://aihot.news/feed.xml"
+    import gzip as _gzip
+    gz = news_rss.parse_feed(news_rss._maybe_gunzip(_gzip.compress(rss)))
+    assert [i["t"] for i in gz] == ["标题一 & 测试", "标题二"]
+    assert news_rss._maybe_gunzip(rss) is rss          # 非魔数原样回落
     # 动态源表: set_feeds 换生效表 (on=False 不抓), defaults=内置种子
     d = news_rss.defaults()
     assert len(d) == 10 and d[0]["id"] == "ai" \
@@ -3125,6 +3132,24 @@ def test_news_settings():
         assert len(app2.news_feeds) == 10 and \
             app2.news_feeds[-1]["id"] == "chinanews"   # 只补缺的那条
         assert json.load(open(fnf))[-1]["id"] == "chinanews"
+        # 跟种刷新 (11-29 ai 量子位→AIHOT 恢复): 存量内置 url/name 与种子
+        # 不一致 → 刷新 (on 显隐保住), 自定义源不动, 即落盘
+        stale = json.loads(json.dumps(app2.news_feeds))
+        for f in stale:
+            if f["id"] == "ai":
+                f["url"] = "https://www.qbitai.com/feed"   # 旧量子位地址
+            if f["id"] == "ithome":
+                f["on"] = False                            # 用户已隐藏
+        stale.append({"id": "c_my", "name": "例站",
+                      "url": "https://x.example/rss", "on": True})
+        json.dump(stale, open(fnf, "w"))
+        app3 = dash.App(FakeNet())
+        g = lambda fid: next(f for f in app3.news_feeds if f["id"] == fid)
+        assert g("ai")["url"] == news_rss.FEEDS["ai"]["url"]   # 跟种刷新
+        assert g("ithome")["on"] is False                      # 显隐不动
+        assert g("c_my")["url"] == "https://x.example/rss"     # 自定义不动
+        disk = {f["id"]: f for f in json.load(open(fnf))}
+        assert disk["ai"]["url"] == news_rss.FEEDS["ai"]["url"]  # 落盘
         # 尾部截断 (输入框保尾段前缀 …): 长文保尾, 短文原样
         long_url = "https://www.chinanews.com.cn/rss/scroll-news.xml"
         t = dash.tail_text(long_url, 15, 100)

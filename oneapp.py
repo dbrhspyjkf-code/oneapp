@@ -9253,15 +9253,23 @@ class App:
     # ── 新闻页 (car-dash 同源 /news/feeds, 13px) ──
     @staticmethod
     def _news_feeds_merge(feeds):
-        """内置源补齐: 表里缺的内置 id → 追加种子 (版本升级新增内置源时,
-        老本地/云端列表自动拿到; 用户显隐态/自定义源不动)."""
+        """内置源补齐+跟种: 表里缺的内置 id → 追加种子 (版本升级新增内置源
+        时老列表自动拿到); 内置条目 name/url 与种子不一致 (换源升级, 如
+        11-29 ai 量子位→AIHOT) → 刷新存量 (显隐态 on 不动). 自定义源不动."""
         have = {f.get("id") for f in feeds}
-        added = False
-        for d in news_rss.defaults():
-            if d["id"] not in have:
-                feeds.append(d)
-                added = True
-        return added
+        changed = False
+        seed = {d["id"]: d for d in news_rss.defaults()}
+        for f in feeds:
+            d = seed.get(f.get("id"))
+            if d and (f.get("url") != d["url"]
+                      or f.get("name") != d["name"]):
+                f["url"], f["name"] = d["url"], d["name"]
+                changed = True
+        for fid, d in seed.items():
+            if fid not in have:
+                feeds.append(dict(d))
+                changed = True
+        return changed
 
     @classmethod
     def _news_feeds_load(cls):

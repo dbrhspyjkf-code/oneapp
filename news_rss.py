@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""news_rss — 新闻页数据层: 直连 7 个中文 RSS/Atom 源 (零本地服务依赖).
+"""news_rss — 新闻页数据层: 直连 10 个中文 RSS/Atom 源 (零本地服务依赖).
 
 从家庭后端 _rss_news.py 移植为纯 stdlib (urllib + xml.etree):
 RSS2.0 / Atom 双格式, 命名空间无关, 剥 HTML 标签; 单源失败不影响整体.
@@ -13,6 +13,7 @@ IPv4 优先: 家宽 IPv6 半残时部分站 AAAA 会拖到超时 (hermes/zero-ne
 
 import datetime
 import email.utils
+import gzip
 import html as _html
 import re
 import socket
@@ -35,7 +36,7 @@ def _v4_first(host, port, family=0, type=0, proto=0, flags=0):
 socket.getaddrinfo = _v4_first
 
 FEEDS = {
-    "ai":       {"name": "AI 新闻",   "url": "https://www.qbitai.com/feed"},   # 量子位
+    "ai":       {"name": "AI 新闻",   "url": "https://aihot.news/feed.xml"},   # AIHOT (11-29 换源: 量子位退场)
     "ithome":   {"name": "IT之家",    "url": "https://www.ithome.com/rss/"},
     "sspai":    {"name": "少数派",    "url": "https://sspai.com/feed"},
     "solidot":  {"name": "Solidot",   "url": "https://www.solidot.org/index.rss"},
@@ -66,7 +67,7 @@ def set_feeds(feeds):
 
 
 def defaults():
-    """内置 7 源 → news_feeds.json 种子 (云端 404/清空时的回落态)."""
+    """内置 10 源 → news_feeds.json 种子 (云端 404/清空时的回落态)."""
     return [{"id": fid, "name": m["name"], "url": m["url"], "on": True}
             for fid, m in FEEDS.items()]
 
@@ -140,17 +141,24 @@ def parse_feed(raw):
     return out
 
 
+def _maybe_gunzip(raw):
+    """AIHOT 只发压缩体 (无 Accept-Encoding: gzip 直接 406, 2026-11-29
+    设备实测): 请求钉 gzip 头, 响应按魔数解压 (明文源回落原样)."""
+    return gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
+
+
 def _fetch_one(fid, meta):
     url = meta["url"]
     ent = _CACHE.get(url)
     now = time.time()
     if ent and now - ent["ts"] < _TTL_S:
         return fid, ent["data"]
-    req = urllib.request.Request(url, headers={"User-Agent": _UA})
+    req = urllib.request.Request(url, headers={"User-Agent": _UA,
+                                               "Accept-Encoding": "gzip"})
     try:
         with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
             raw = r.read(1048576)
-        items = parse_feed(raw)
+        items = parse_feed(_maybe_gunzip(raw))
         if not items:
             raise ValueError("empty feed")
         data = {"ok": True, "name": meta["name"], "items": items}
