@@ -827,17 +827,23 @@ TOOL_APPS = [("fx", "汇率"), ("unit", "换算"),
 #  相邻, 日程/设置 收尾; 满额 10 卡 2×5 网格, 第 10 卡占 0 键)
 # 邮件不在工具网格 (2026-11-16 用户定版): 主页底栏 8 邮件 直达
 TOOL_GRID = 5                            # 每行卡片数
-# 主页 dock = 底部快捷栏的槽位模型 (2026-12-04 用户定版): 6 槽对应数字键
-# 4-9, 缺省 = 4想法 5电台 6行情 7新闻 8邮件 9工具; 9·工具 锁死不可被顶替,
-# 其余槽可被任意 app/页面 顶替 (被顶的落工具网格, 新条目继承槽位数字键).
+# 主页 dock = 底部快捷栏的槽位模型 (2026-12-04 用户定版, 同日扩 7 槽):
+# 7 槽对应数字键 3-9, 缺省 = 3空 4想法 5电台 6行情 7新闻 8邮件 9工具
+# (空槽留给用户填); 9·工具 锁死不可被顶替, 其余槽可被任意 app/页面顶替
+# (被顶的落工具网格, 新条目继承槽位数字键; 顶空槽不 displaced).
 # 存 settings.json cfg["apps"] = {"order","dock","tools"}; order = 网格序.
 APP_NAMES = dict(TOOL_APPS)
 APP_NAMES["mail"] = "邮件"
 PAGE_ITEMS = {"idea": ("想法", 1), "radio": ("电台", 2), "fin": ("行情", 3),
               "news": ("新闻", 4), "tools": ("工具", 5)}   # 页面条目: id→(名,页号)
 ITEM_NAMES = {**{k: v[0] for k, v in PAGE_ITEMS.items()}, **APP_NAMES}
-DOCK_KEYS = "456789"                    # 槽位 i 的直开数字键
-DOCK_DEFAULT = ["idea", "radio", "fin", "news", "mail", "tools"]
+DOCK_KEYS = "3456789"                    # 槽位 i 的直开数字键
+DOCK_DEFAULT = ["", "idea", "radio", "fin", "news", "mail", "tools"]
+
+
+def item_name(t):
+    """条目显示名 (空槽 → 空)."""
+    return ITEM_NAMES.get(t, "空")
 STACK_BEST_FILE = os.path.join(STATE_DIR, "stack.json")   # 堆塔: 最高分/音效开关
 MAIL_BODY_ROWS = 5                       # 邮件详情每屏正文行数 (13px, 用户定版原生字号)
 SETTINGS_FILE = os.path.join(STATE_DIR, "settings.json")   # 设置: API KEY + 主页卡片显隐
@@ -5318,13 +5324,14 @@ class App:
                      3: (4, 5, 6, 8), 4: tuple(range(1, 8)),
                      5: tuple(range(0, 10))}
         digit = k - pygame.K_0                # pygame 常量值 → 数字序号
-        if self.page == 0 and pygame.K_4 <= k <= pygame.K_9:
-            # 主页 dock 槽位直开 (2026-12-04 槽位模型): 4-9 = 6 槽,
-            # 缺省 4想法 5电台 6行情 7新闻 8邮件 9工具; app 顶替页面后
-            # 数字键随槽位走
+        if self.page == 0 and pygame.K_3 <= k <= pygame.K_9:
+            # 主页 dock 槽位直开 (2026-12-04 槽位模型): 3-9 = 7 槽,
+            # 缺省 3空 4想法 5电台 6行情 7新闻 8邮件 9工具; 空槽无动作
             dock = self._apps_dock()
-            tid = dock[k - pygame.K_4][0]
-            if tid in PAGE_ITEMS:
+            tid = dock[k - pygame.K_3][0]
+            if tid == "":
+                pass
+            elif tid in PAGE_ITEMS:
                 self.page = PAGE_ITEMS[tid][1]
                 self.in_input = False
             else:
@@ -5587,7 +5594,9 @@ class App:
                 dock = self._apps_dock()       # dock 光标槽位打开
                 self.dsel = max(0, min(self.dsel, len(dock) - 1))
                 tid = dock[self.dsel][0]
-                if tid in PAGE_ITEMS:
+                if tid == "":
+                    pass
+                elif tid in PAGE_ITEMS:
                     self.page = PAGE_ITEMS[tid][1]
                     self.in_input = False
                 else:
@@ -5624,8 +5633,9 @@ class App:
     # ── APP 页签: 主页 dock 槽位 + 工具网格 (2026-12-04 槽位模型定版) ─────
     def _apps_norm(self):
         """cfg["apps"] 归一: order 全集去重补缺 (app+页面; 未知 id 丢弃,
-        新条目按缺省顺序补尾), dock = 6 槽位 (非法/缺省回 DOCK_DEFAULT),
-        tools 只留合法键. 返回 (order, dock, tools)."""
+        新条目按缺省顺序补尾), dock = 7 槽位 (空槽 "" 合法; 6 槽旧表前补
+        空槽迁移, 非法回 DOCK_DEFAULT; 末槽必须 tools), tools 只留合法键.
+        返回 (order, dock, tools)."""
         a = self.cfg.get("apps") or {}
         base = [t for t, _ in TOOL_APPS] + ["mail"] + list(PAGE_ITEMS)
         order = [t for t in (a.get("order") or []) if t in base]
@@ -5633,11 +5643,12 @@ class App:
             if t not in order:
                 order.append(t)
         dock = a.get("dock") or []
-        if (len(dock) != len(DOCK_KEYS) or len(set(dock)) != len(dock)
-                or any(t not in base for t in dock)
-                or dock[-1] != "tools"):
-            dock = list(DOCK_DEFAULT)    # 槽位表损坏 → 缺省 (含 旧 home 模型;
-                                         #   9·工具 锁死末槽)
+        ok = (dock and all(t in base or t == "" for t in dock)
+              and len(set(dock)) == len(dock) and dock[-1] == "tools")
+        if ok and len(dock) == len(DOCK_KEYS) - 1:   # 6 槽旧表 → 前补空槽
+            dock = [""] + dock
+        if not ok or len(dock) != len(DOCK_KEYS):
+            dock = list(DOCK_DEFAULT)    # 槽位表损坏 → 缺省 (含 旧 home 模型)
         tools = {t: bool(v) for t, v in (a.get("tools") or {}).items()
                  if t in base}
         return order, dock, tools
@@ -5647,48 +5658,54 @@ class App:
         self.cfg_save()
 
     def _apps_dock(self):
-        """主页 dock 6 槽 [(id, name)] (槽 i = 数字键 DOCK_KEYS[i])."""
+        """主页 dock 7 槽 [(id, name)] (槽 i = 数字键 DOCK_KEYS[i])."""
         dock = self._apps_norm()[1]
-        return [(t, ITEM_NAMES[t]) for t in dock]
+        return [(t, item_name(t)) for t in dock]
 
     def _apps_grid(self):
         """工具网格 [(id, name)] = 不在 dock 的条目按 order (页面被顶替也
         落这里; 显隐走 tools 开关, mail 缺省隐 — 2026-11-16 定版)."""
         order, dock, tools = self._apps_norm()
-        return [(t, ITEM_NAMES[t]) for t in order
+        return [(t, item_name(t)) for t in order
                 if t not in dock and tools.get(t, t != "mail")]
 
     def _apps_grouped(self):
-        """APP 页签视图: 主页槽位块在前 (4-9 键序), 工具块在后."""
+        """APP 页签视图: 主页槽位块在前 (3-9 键序), 工具块在后."""
         order, dock, _ = self._apps_norm()
         grp = list(dock) + [t for t in order if t not in dock]
-        return [(t, ITEM_NAMES[t]) for t in grp]
+        return [(t, item_name(t)) for t in grp]
 
     def _app_dock_pick(self, tid):
-        """工具块条目 Enter: 主页 6 槽恒满 → 替换模式 (挑被顶替的槽位)."""
+        """工具块条目 Enter: → 替换模式 (挑被顶替的槽位 / 空槽直接上)."""
         self.app_swap = tid
-        self.osd = ("主页槽已满 · 在主页块选被替换的位置 · Esc 取消",
+        self.osd = ("在主页块选被替换的位置 (空槽可直接上) · Esc 取消",
                     time.monotonic() + 3)
 
     def _app_dock_swap(self, new, old):
-        """替换成交: new 顶 old 的槽位 (继承其数字键), old 落工具网格
-        (显式可见 — mail 缺省隐例外在此放开)."""
+        """替换成交: new 顶 old 的槽位 (继承其数字键; old 空槽则无人被顶),
+        old 落工具网格 (显式可见 — mail 缺省隐例外在此放开)."""
         order, dock, tools = self._apps_norm()
         i = dock.index(old)
         dock[i] = new
-        tools[old] = True                 # 被顶的保证网格可见
+        if old:
+            tools[old] = True             # 被顶的保证网格可见
         self.app_swap = None
         self._apps_save(order, dock, tools)
-        self.osd = ("%s 上主页·%s · %s 回工具"
-                    % (ITEM_NAMES[new], DOCK_KEYS[i], ITEM_NAMES[old]),
+        self.osd = ("%s 上主页·%s%s"
+                    % (item_name(new), DOCK_KEYS[i],
+                       " · %s 回工具" % item_name(old) if old else ""),
                     time.monotonic() + 2.5)
         self.set_sel = [r[0] for r in self._set_rows()].index("app:%s" % new)
 
     def _app_tools_toggle(self, tid):
         order, dock, tools = self._apps_norm()
+        if tid == "":                     # 空槽: 无可显隐, 引导填槽
+            self.osd = ("空槽 · 工具块选 app · Enter 上此",
+                        time.monotonic() + 2)
+            return
         if tid in dock:                   # 槽位条目不设网格显隐
             self.osd = ("%s 在主页槽 · 先被顶替才进工具"
-                        % ITEM_NAMES[tid], time.monotonic() + 2)
+                        % item_name(tid), time.monotonic() + 2)
             return
         if tid == "set":                  # 设置 = APP 页签唯一入口, 锁定
             self.osd = ("设置固定显示在工具", time.monotonic() + 2)
@@ -5865,7 +5882,8 @@ class App:
                 if tid in dock_ids:            # 槽位行 (非替换态): 引导
                     self.osd = ("工具固定在主页·9, 不可被顶替"
                                 if tid == "tools" else
-                                "在工具块选新 app · Enter 顶替此位",
+                                "在工具块选新 app · Enter 上%s"
+                                % ("此空槽" if tid == "" else "主页顶替此位"),
                                 time.monotonic() + 2.5)
                 else:                          # 工具块行 → 替换模式
                     self._app_dock_pick(tid)
@@ -8769,31 +8787,34 @@ class App:
                 text(surf, "暂无 · 工具·日程 里按 N 新建", BODY, dim,
                      (cx + 8, tops_s + 13 + (chh - 13 - BODY) // 2))
 
-        # ── 主页 dock 槽位条 (2026-12-04 槽位模型定版): 6 槽 = 数字键
-        #    4-9 (缺省 4想法 5电台 6行情 7新闻 8邮件 9工具), app 可顶替
-        #    页面槽位并继承其数字键; 紧凑排版 6 枚一行 (最坏 3 字名×2
-        #    ≈295px < 312px), 方向键移光标 Enter 打开, +N 溢出兜底 ──
+        # ── 主页 dock 槽位条 (2026-12-04 槽位模型, 同日无框均分定版):
+        #    7 槽 = 数字键 3-9, 无胶囊边框, 槽宽均分整屏 (cw = W//7),
+        #    [数字 名] 槽内居中; 空槽只显暗数字; 选中 = 名高亮 + 下划线;
+        #    长名自适应字号 (12→11) 仍超则裁剪, 3 字名 @11 = 33px ≤ 槽宽 ──
         if dock:
             y0 = H - 22                             # 148 (原快捷入口条位)
-            x = M
             dsel = max(0, min(self.dsel, len(dock) - 1))
-            fz, dig_w, pad, gap = 11, 12, 8, 3
+            cw = W // len(dock)
             for i, (tid, name) in enumerate(dock):
-                bw = 5 + dig_w + textw(name, fz) + pad
-                if x + bw > W - M and i < len(dock) - 1:
-                    text(surf, "+%d" % (len(dock) - i), 12, dim,
-                         (W - M, y0 + 4), right=True)
-                    break
                 sel = i == dsel
-                rr = pygame.Rect(x, y0, bw, 20)
-                pygame.draw.rect(surf, self.card(0), rr, border_radius=5)
-                pygame.draw.rect(surf, acc if sel else border, rr,
-                                 2 if sel else 1, border_radius=5)
-                bx = x + 5
-                text(surf, DOCK_KEYS[i], 10, acc, (bx, y0 + 5))
-                bx += dig_w
-                text(surf, name, fz, hi if sel else soft, (bx, y0 + 4))
-                x += bw + gap
+                cx = i * cw + cw // 2                # 槽中心
+                if tid == "":                        # 空槽: 暗数字
+                    textc(surf, DOCK_KEYS[i], 10, dim, cx, y0 + 6)
+                    continue
+                dsc = acc if sel else dim
+                dw = textw(DOCK_KEYS[i], 10)
+                avail = cw - dw - 5
+                fz = 12 if textw(name, 12) <= avail else 11
+                nm = name if textw(name, fz) <= avail \
+                    else clip_text(name, fz, avail)
+                nw = textw(nm, fz)
+                x0 = cx - (dw + 2 + nw) // 2         # [数字 名] 整体居中
+                text(surf, DOCK_KEYS[i], 10, dsc, (x0, y0 + 6))
+                text(surf, nm, fz, hi if sel else soft,
+                     (x0 + dw + 2, y0 + 4))
+                if sel:                              # 光标 = 下划线
+                    pygame.draw.line(surf, acc,
+                                     (x0, y0 + 18), (x0 + dw + 2 + nw, y0 + 18))
 
     FIN_TABS = ["自选股", "指数", "商品"]
 
