@@ -9481,7 +9481,6 @@ class App:
             it = self.news_detail
             text(surf, "%s · %s" % (src_name, it.get("ts", "")), 11, dim,
                  (6, 2))
-            text(surf, "TAB 下条 · Esc 退", 9, dim, (W - 20, 4), right=True)
             t_lines = self._wrap_lines(it.get("t", ""), BODY, W - 12, 999)
             d_lines = self._wrap_lines(it.get("d", "") or "（无摘要）",
                                        BODY, W - 12, 999)
@@ -9505,6 +9504,9 @@ class App:
             if self.news_detail_scroll < max_scroll:
                 pygame.draw.polygon(surf, dim,
                                     [(W - 14, 145), (W - 6, 145), (W - 10, 150)])
+            # 底部键位行 (列表页同款; 6f7e1155 原版就有, 补 TAB)
+            text(surf, "TAB/N 下条 · Shift+N 上条 · Esc 退", 13, soft,
+                 (W - 6, 151), right=True)
             return
 
         if self.news_set:
