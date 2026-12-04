@@ -829,9 +829,11 @@ TOOL_APPS = [("fx", "汇率"), ("unit", "换算"),
 TOOL_GRID = 5                            # 每行卡片数
 # APP 页签全表 (设置·APP): TOOL_APPS + 邮件. 排序/主页 dock 显隐/工具网格
 # 显隐 存 settings.json cfg["apps"] = {"order","home","tools"}; 缺省顺序
-# = TOOL_APPS + mail, 主页全隐, 工具全显 (mail 例外 — 上述定版).
+# = TOOL_APPS + mail, 主页全隐 (上限 DOCK_MAX 个), 工具全显 (mail 例外 —
+# 上述定版).
 APP_NAMES = dict(TOOL_APPS)
 APP_NAMES["mail"] = "邮件"
+DOCK_MAX = 6                            # 主页 dock 最多 6 个 app (用户定版)
 STACK_BEST_FILE = os.path.join(STATE_DIR, "stack.json")   # 堆塔: 最高分/音效开关
 MAIL_BODY_ROWS = 5                       # 邮件详情每屏正文行数 (13px, 用户定版原生字号)
 SETTINGS_FILE = os.path.join(STATE_DIR, "settings.json")   # 设置: API KEY + 主页卡片显隐
@@ -1774,6 +1776,7 @@ class App:
             self.cfg = {}
         self.cfg.setdefault("cards", {})
         self._card_norm()                     # >3 张显式关掉排序靠后的
+        self._apps_boot_norm()                # 主页 dock >6 个关掉排序靠后的
         self.set_tab = 0                       # 设置页签 (0=卡片 1=主题)
         self.set_sel = 0                       # 页签内行光标
         self.set_edit = None                   # None=常态 glm/ds=KEY 弹窗
@@ -5608,10 +5611,21 @@ class App:
         if over:
             self.cfg_save()
 
+    def _apps_boot_norm(self):
+        """开机归一: home 开 >DOCK_MAX 个时, 排序靠后的显式关掉落盘 (升级
+        自旧无上限版本的一次性收敛; 日常读写侧 _apps_norm 已钳)."""
+        a = self.cfg.get("apps")
+        if not a:
+            return
+        order, home, tools = self._apps_norm()
+        if a.get("home") != home:
+            self._apps_save(order, home, tools)
+
     # ── APP 页签: app 全表 排序/主页 dock 显隐/工具网格显隐 ──────────────
     def _apps_norm(self):
         """cfg["apps"] 归一: order 全集去重补缺 (未知 id 丢弃, 新 app 按缺省
-        顺序补尾), home/tools 只留合法键. 返回 (order, home, tools)."""
+        顺序补尾), home/tools 只留合法键, home 钳到前 DOCK_MAX 个 (排序靠后
+        的让位). 返回 (order, home, tools)."""
         a = self.cfg.get("apps") or {}
         order = [t for t in (a.get("order") or []) if t in APP_NAMES]
         for t in [t for t, _ in TOOL_APPS] + ["mail"]:
@@ -5619,6 +5633,8 @@ class App:
                 order.append(t)
         home = {t: bool(v) for t, v in (a.get("home") or {}).items()
                 if t in APP_NAMES}
+        for t in [t for t in order if home.get(t)][DOCK_MAX:]:
+            home[t] = False              # 旧配置 >6 个 → 读时钳 (排序靠后关)
         tools = {t: bool(v) for t, v in (a.get("tools") or {}).items()
                  if t in APP_NAMES}
         return order, home, tools
@@ -5645,7 +5661,14 @@ class App:
 
     def _app_home_toggle(self, tid):
         order, home, tools = self._apps_norm()
-        home[tid] = not home.get(tid, False)
+        if home.get(tid, False):          # ON → OFF 随意
+            home[tid] = False
+        else:                             # OFF → ON 须 ≤DOCK_MAX 个
+            if len([t for t in order if home.get(t)]) >= DOCK_MAX:
+                self.osd = ("主页最多 %d 个, 请先关一个" % DOCK_MAX,
+                            time.monotonic() + 2.5)
+                return
+            home[tid] = True
         self._apps_save(order, home, tools)
 
     def _app_tools_toggle(self, tid):
@@ -6065,7 +6088,7 @@ class App:
         border = self.th("border")
         self._cloud_qr_tick()                  # 扫码登录轮询 (2s 节流)
         self.tool_head(surf, "设置",
-                       "Enter 主页 · T 工具 · W/S 排序"
+                       "Enter 主页≤%d · T 工具 · W/S 排序" % DOCK_MAX
                        if self.SET_TABS[self.set_tab] == "APP"
                        else "←→ 切页 · ↑↓ 选 · Enter 确认")
         # ── TAB 页签栏 ──
@@ -8666,14 +8689,22 @@ class App:
                 text(surf, "暂无 · 工具·日程 里按 N 新建", BODY, dim,
                      (cx + 8, tops_s + 13 + (chh - 13 - BODY) // 2))
 
-        # ── 主页 app dock (设置·APP 启用): 1/2/3/0 直开, 方向键移光标,
-        #    Enter 打开; 溢出右侧 +N 计数 ──
+        # ── 主页 app dock (设置·APP 启用, 上限 DOCK_MAX): 1/2/3/0 直开,
+        #    方向键移光标, Enter 打开; 溢出右侧 +N 计数 (兜底) ──
         if dock:
             y0 = M + BODY_H + 2                     # 121 (底栏 y=148 之上)
             x = M
             dsel = max(0, min(self.dsel, len(dock) - 1))
+            # 5-6 枚 chip 走紧凑排版 (字号 11/内边距 8/间距 3), 满配 6 枚
+            # 一行排下 (最坏 3 字名×2 在前四位 ≈295px < 312px 可用宽);
+            # ≤4 枚维持原排版 (字号 12/内边距 12·13/间距 4)
+            if len(dock) >= 5:
+                fz, dig_w, pad0, pad1, gap = 11, 12, 8, 8, 3
+            else:
+                fz, dig_w, pad0, pad1, gap = 12, 13, 12, 13, 4
             for i, (tid, name) in enumerate(dock):
-                bw = textw(name, 12) + (30 if i < 4 else 18)
+                bw = (5 + (dig_w if i < 4 else 0) + textw(name, fz)
+                      + (pad0 if i < 4 else pad1))
                 if x + bw > W - M and i < len(dock) - 1:
                     text(surf, "+%d" % (len(dock) - i), 12, dim,
                          (W - M, y0 + 4), right=True)
@@ -8686,9 +8717,9 @@ class App:
                 bx = x + 5
                 if i < 4:                           # 前 4 卡标直开数字键
                     text(surf, "1230"[i], 10, acc, (bx, y0 + 5))
-                    bx += 13
-                text(surf, name, 12, hi if sel else soft, (bx, y0 + 4))
-                x += bw + 4
+                    bx += dig_w
+                text(surf, name, fz, hi if sel else soft, (bx, y0 + 4))
+                x += bw + gap
 
     FIN_TABS = ["自选股", "指数", "商品"]
 

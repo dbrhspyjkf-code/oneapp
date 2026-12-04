@@ -1914,6 +1914,83 @@ def test_app_tab():
           "norm/grid refilter/dock keys/page flip regression)")
 
 
+def test_app_dock_max():
+    """主页 dock 上限 DOCK_MAX=6: 第 7 个拒绝+OSD/关一让位/归一读钳/
+    开机落盘收敛/满配紧凑排版 6 chip 一行/0 直开+光标到 6 Enter 打开."""
+    import oneapp as dash
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    canvas = pygame.Surface((dash.W, dash.H))
+    tmp = tempfile.mkdtemp(prefix="oneapp")
+    dash.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+    app = dash.App(FakeNet())
+    app.tool = "set"
+    app.set_tab = 3
+    rows = app._set_rows()
+    # 上限: 依次开 6 个 → 第 7 个拒绝 (OSD 提示, 不落盘); 关 1 个让位后可进
+    for tid in ("fx", "unit", "cal", "lot", "timer", "music"):
+        app.set_sel = [r[0] for r in rows].index("app:%s" % tid)
+        app.key(pygame.K_RETURN)
+    assert len(app._apps_home()) == 6
+    app.set_sel = [r[0] for r in rows].index("app:tv")
+    app.key(pygame.K_RETURN)
+    assert app.osd[0] == "主页最多 %d 个, 请先关一个" % dash.DOCK_MAX
+    assert len(app._apps_home()) == 6
+    assert not app.cfg["apps"]["home"].get("tv")    # 拒绝即不写键
+    import json as json_mod
+    disk = json_mod.load(open(dash.SETTINGS_FILE))
+    assert not disk["apps"]["home"].get("tv")          # 拒绝即不落盘
+    app.set_sel = [r[0] for r in rows].index("app:fx")  # 关 fx 让位
+    app.key(pygame.K_RETURN)
+    assert len(app._apps_home()) == 5
+    app.set_sel = [r[0] for r in rows].index("app:tv")
+    app.key(pygame.K_RETURN)
+    assert "tv" in [t for t, _ in app._apps_home()]
+    # 归一读钳: 手工 7 个 home (排序靠后的 tv 第 7) → 只留全表序前 6
+    app.cfg["apps"] = {"order": list(dash.APP_NAMES),
+                       "home": {"fx": True, "unit": True, "cal": True,
+                                "lot": True, "timer": True, "music": True,
+                                "tv": True},
+                       "tools": {}}
+    assert [t for t, _ in app._apps_home()] == \
+        ["fx", "unit", "cal", "lot", "timer", "music"]
+    # 开机落盘收敛: 7-home 磁盘配置 → 新实例钳到 6 并写回
+    json_mod.dump(app.cfg, open(dash.SETTINGS_FILE, "w"))
+    app2 = dash.App(FakeNet())
+    assert "tv" not in [t for t, _ in app2._apps_home()]
+    disk = json_mod.load(open(dash.SETTINGS_FILE))
+    assert len([t for t, v in disk["apps"]["home"].items() if v]) == 6
+    # 满配紧凑排版: 6 chip 一行 (3 字名×2 在前四位 = 最坏宽), 无 +N 兜底
+    app.cfg["apps"] = {"order": ["tv", "stack", "cal", "timer", "music",
+                                 "sched", "fx", "unit", "lot", "set",
+                                 "mail"],
+                       "home": {"tv": True, "stack": True, "cal": True,
+                                "timer": True, "music": True,
+                                "sched": True},
+                       "tools": {}}
+    app.tool = None
+    app.page = 0
+    app.dsel = 0
+    dock = app._apps_home()
+    assert [t for t, _ in dock] == ["tv", "stack", "cal", "timer",
+                                    "music", "sched"]
+    total = sum(5 + (12 if i < 4 else 0) + dash.textw(n, 11) + 8
+                for i, (t, n) in enumerate(dock)) + 5 * 3
+    assert total <= dash.W - 8               # 紧凑宽度和 ≤ 可用宽 (无溢出)
+    app.draw(canvas)                          # 紧凑排版渲染冒烟
+    app.key(pygame.K_0)                       # 0 → 第 4 卡 timer
+    assert app.tool == "timer"
+    app.key(pygame.K_ESCAPE)
+    app.page = 0
+    app.dsel = 4
+    app.key(pygame.K_RIGHT)                   # → 光标到第 6 卡 (不翻页)
+    assert app.page == 0 and app.dsel == 5
+    app.key(pygame.K_RETURN)                  # Enter 打开第 6 卡 sched
+    assert app.tool == "sched"
+    print("app dock max OK (7th rejected+osd/swap-in/norm clamp/"
+          "boot persist/compact 6 chips/0 direct+cursor-to-6 enter)")
+
+
 def test_cloud():
     """想法云同步: 设置行/云配置保存→ping/文字上云幂等/删除联动 cdel/
     tombstone 对账双向删/云端视图键位 (9 进 Enter 播 7 删 Esc 回)."""
@@ -5356,6 +5433,7 @@ if __name__ == "__main__":
     test_mail_accounts()
     test_settings_app()
     test_app_tab()
+    test_app_dock_max()
     test_cloud()
     test_kv_sync()
     test_news_settings()
