@@ -22,8 +22,8 @@ BOX_H = 1.0                 # 层高 (单位)
 BOX0 = 3.0                  # 初始边长
 START = -9.0                # 滑入起点 (沿轴; 塔面在 0 附近 ±1.5)
 V0, V_RAMP, V_MAX = 7.5, 0.16, 14.0     # 滑速 (单位/s): 初速 / 每层加速 / 上限
-GRAV = 26.0                 # 碎块重力 (单位/s²)
-DRIFT = 1.4                 # 碎块向外飘离速度 (沿裁切轴)
+GRAV = 26.0                 # 碎块重力 (单位/s²); 原版是 cannon 刚体直直下落, 无横向漂移
+LAND_MIN = 0.12              # 碎块落上塔层/已停碎块的最小重叠 (两轴各算), 再小 = 没搭着继续掉
 PERFECT_TOL = 0.22          # |偏差| ≤ min(PERFECT_TOL, 边长×12%) = 完美
 GROW_EVERY, GROW = 3, 0.35  # 连击每满 3 次 → 两轴各回宽 0.35 (上限初始边长)
 HUE_STEP = 4.0              # 每层色相 +4° (car-dash 同款)
@@ -188,11 +188,16 @@ class Game:
                 self._miss()              # 整个滑过塔顶
         keep = []
         for p in self.pieces:
+            if p.get("rest"):                 # 已停在塔层/别的碎块上: 不动, 掉出视野才丢
+                if p["y"] > self.cam - 14.0:
+                    keep.append(p)
+                continue
+            y0 = p["y"]
             p["vy"] -= GRAV * dt
             p["y"] += p["vy"] * dt
             p["x"] += p["vx"] * dt
             p["z"] += p["vz"] * dt
-            if p["y"] > self.cam - 14.0:
+            if self._land(p, y0) or p["y"] > self.cam - 14.0:
                 keep.append(p)
         self.pieces = keep
         keep = []
@@ -253,21 +258,20 @@ class Game:
             else:
                 new["z"] = (top["z"] + pos) / 2.0
                 new["d"] = overlap
-            # 露出部分 → 碎块 (方块外侧那一段, 向外飘着掉); 中心 = 留下段的
-            # 中心 ± (重叠+露出)/2 = 留下段中心 ± 边长/2. sg = 露出段在切落轴的
-            # 哪一侧: 按晚了 +1 (塔前), 按早了 -1 (塔的背后, 渲染要让塔盖住它)
+            # 露出部分 → 碎块 (方块外侧那一段, 直直下落; 下方有塔层托着就地停住,
+            # 见 _land); 中心 = 留下段的中心 ± (重叠+露出)/2 = 留下段中心 ± 边长/2.
+            # sg = 露出段在切落轴的哪一侧: 按晚了 +1 (塔前), 按早了 -1 (塔的背后,
+            # 渲染要让塔盖住它)
             sg = 1.0 if delta > 0 else -1.0
             p = {"x": new["x"], "z": new["z"], "y": y + BOX_H / 2.0,
-                 "w": new["w"], "d": new["d"], "i": y, "sg": sg,
+                 "w": new["w"], "d": new["d"], "i": y, "sg": sg, "rest": False,
                  "vx": 0.0, "vy": 0.0, "vz": 0.0}
             if ax == "x":
                 p["x"] = new["x"] + sg * size / 2.0
                 p["w"] = abs(delta)
-                p["vx"] = sg * DRIFT
             else:
                 p["z"] = new["z"] + sg * size / 2.0
                 p["d"] = abs(delta)
-                p["vz"] = sg * DRIFT
             if not demo:
                 self.pieces.append(p)
                 self.flash = 0.45
@@ -285,12 +289,11 @@ class Game:
         ax = self.axis
         pos = self.pos if pos is None else pos
         sg = 1.0 if pos - top[ax] > 0 else -1.0
-        p = {"x": top["x"] if ax == "x" else pos,
-             "z": pos if ax == "x" else top["z"],
+        p = {"x": pos if ax == "x" else top["x"],    # pos 是沿切落轴的坐标 (同 mover)
+             "z": top["z"] if ax == "x" else pos,
              "y": len(self.layers) + BOX_H / 2.0,
              "w": top["w"], "d": top["d"], "i": len(self.layers), "sg": sg,
-             "vx": sg * DRIFT if ax == "x" else 0.0, "vy": 0.0,
-             "vz": sg * DRIFT if ax == "z" else 0.0}
+             "rest": False, "vx": 0.0, "vy": 0.0, "vz": 0.0}
         self.pieces.append(p)
         self.state = "over"
         self.over_t = self.t
@@ -299,6 +302,42 @@ class Game:
         if self.record:
             self.best = self.score
         self.events.append("miss")
+
+    def _land(self, p, y0):
+        """碎块这一步 (底面 y0−半高 → 当前) 有没有落到下方塔层 / 已停碎块的顶面
+        上 (原版下方塔层是 cannon 静态体, 露出段掉上去就停在那). 落上即就地停住
+        叠在上面, 取这一步跨过的最高那个面; 两轴重叠都得 ≥ LAND_MIN, 只擦个边
+        = 没搭着继续掉."""
+        hb = BOX_H / 2.0
+        b0, b1 = y0 - hb, p["y"] - hb            # 这一步前后的底面高度
+        x0, x1 = p["x"] - p["w"] / 2.0, p["x"] + p["w"] / 2.0
+        z0, z1 = p["z"] - p["d"] / 2.0, p["z"] + p["d"] / 2.0
+
+        def hit(cx, cw, cz, cd, top):
+            if top > b0 + 1e-9 or top <= b1 + 1e-9:
+                return False                     # 这一步没跨过这个面
+            if min(x1, cx + cw / 2.0) - max(x0, cx - cw / 2.0) < LAND_MIN:
+                return False
+            return min(z1, cz + cd / 2.0) - max(z0, cz - cd / 2.0) >= LAND_MIN
+        best = None
+        n = len(self.layers)
+        for i in range(max(0, int(b1) - 2), min(n, int(b0) + 2)):
+            L = self.layers[i]
+            if hit(L["x"], L["w"], L["z"], L["d"], i + 1.0):
+                best = i + 1.0
+        for q in self.pieces:
+            if q is not p and q.get("rest") and hit(q["x"], q["w"], q["z"], q["d"], q["y"] + hb):
+                best = max(best or 0.0, q["y"] + hb)
+        if best is None:
+            return False
+        p["y"] = best + hb
+        p["vx"] = p["vy"] = p["vz"] = 0.0
+        p["rest"] = True
+        return True
+
+    def falling(self):
+        """还有碎块在掉 (已停在塔上的不算) — 帧率开关用."""
+        return any(not p.get("rest") for p in self.pieces)
 
     def _sparks(self, x, y, z):
         for i in range(12):

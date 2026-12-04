@@ -8015,9 +8015,9 @@ class App:
             self._stack_drain()
 
     def fps_target(self):
-        """主循环帧率: 堆塔有东西在动 (滑块/碎块) 才 30fps, 其余一律 10fps
-        (标题/结算静止页不白烧 CPU)."""
-        if self.tool == "stack" and (self.st.state == "play" or self.st.pieces):
+        """主循环帧率: 堆塔有东西在动 (滑块/还在掉的碎块) 才 60fps, 其余一律 10fps
+        (标题/结算静止页不白烧 CPU; 停在塔层上的碎块不算在动)."""
+        if self.tool == "stack" and (self.st.state == "play" or self.st.falling()):
             return self.STACK_FPS
         return 10
 
@@ -10015,10 +10015,11 @@ class App:
         return sp
 
     def _stack_scene(self):
-        """场景面 (320×场景高): 背景 → 星点 → 背面碎块 → 塔 (自下而上) → 顶层闪光
-        → 前面碎块 → 滑块 → 完美特效. 露出段在塔前还是背后由按下时机决定: 按晚了
-        在切落轴的 +x/+z 侧 (塔前, 塔后画); 按早了在 -x/-z 侧 (相机在 +x+y+z,
-        那是塔的背后, 先画让塔盖住, 只露出贴着塔侧边的一窄条)."""
+        """场景面 (320×场景高): 背景 → 星点 → 背面碎块 → 塔 (自下而上, 停在塔层上的
+        背面碎块跟着各自踩着的那层画) → 顶层闪光 → 前面碎块 → 滑块 → 完美特效.
+        露出段在塔前还是背后由按下时机决定: 按晚了在切落轴的 +x/+z 侧 (塔前, 塔后
+        画); 按早了在 -x/-z 侧 (相机在 +x+y+z, 那是塔的背后, 先画让塔盖住, 只露出
+        贴着塔侧边的一窄条)."""
         g = self.st
         w, h = W, self.STACK_BOT - self.STACK_TOP
         s = self.STACK_S
@@ -10044,21 +10045,30 @@ class App:
         def piece(p):
             self._stack_put(sc, p["x"], p["y"], p["z"], p["w"], p["d"],
                             stackmod.layer_rgb(hue, p["i"]), s, cx, cy, cam)
+        rest_back, front = {}, []
         for p in g.pieces:
-            if p.get("sg", 1.0) < 0:              # 背面碎块: 先画, 塔盖住它
-                piece(p)
+            if p.get("sg", 1.0) >= 0:
+                front.append(p)                   # 前面碎块 (停的/掉的): 塔后画
+            elif p.get("rest"):                   # 停住的背面碎块: 画完踩着的那层再画
+                rest_back.setdefault(int(round(p["y"] - 1.5)), []).append(p)
+            else:
+                piece(p)                         # 还在掉的背面碎块: 先画, 塔盖住它
         for i in range(max(0, n - 14), n):
             L = g.layers[i]
             self._stack_put(sc, L["x"], i + 0.5, L["z"], L["w"], L["d"],
                             stackmod.layer_rgb(hue, i), s, cx, cy, cam)
+            for p in rest_back.pop(i, ()):       # 底面 = 第 i 层顶面 (或踩在同类碎块上)
+                piece(p)
+        for ps in rest_back.values():             # 支撑层已不在视野内
+            for p in ps:
+                piece(p)
         if g.flash > 0.0:                  # 顶层闪光: 同形白精灵叠一层, 随 flash 淡出
             L = g.layers[-1]
             self._stack_put(sc, L["x"], n - 0.5, L["z"], L["w"], L["d"],
                             self._ST_WHITE, s, cx, cy, cam,
                             alpha=int(255 * 0.85 * min(1.0, g.flash)))
-        for p in g.pieces:
-            if p.get("sg", 1.0) >= 0:             # 前面碎块: 塔后画 = 在塔前
-                piece(p)
+        for p in sorted(front, key=lambda q: q["y"]):   # 低的先画 (碎块叠碎块)
+            piece(p)
         mv = g.mover()
         if mv:
             self._stack_put(sc, mv[0], mv[1], mv[2], mv[3], mv[4],

@@ -5148,11 +5148,11 @@ def test_stack():
     assert abs(g.layers[-1]["z"] - 0.3) < 1e-9 and abs(g.layers[-1]["d"] - 2.4) < 1e-9
     p = g.pieces[-1]
     assert abs(p["z"] - 1.8) < 1e-9 and abs(p["d"] - 0.6) < 1e-9   # [1.5, 2.1]
-    assert p["vz"] == S.DRIFT and p["i"] == 2
+    assert p["vz"] == 0.0 and p["i"] == 2            # 原版刚体直落, 无横向漂移
     g.placed_rt = 0.0
     g._place(g.layers[-1]["x"] - 0.5)           # 裁切 (−x): 重叠 2.5
     assert abs(g.layers[-1]["x"] + 0.25) < 1e-9 and abs(g.layers[-1]["w"] - 2.5) < 1e-9
-    assert abs(g.pieces[-1]["x"] + 1.75) < 1e-9 and g.pieces[-1]["vx"] == -S.DRIFT
+    assert abs(g.pieces[-1]["x"] + 1.75) < 1e-9 and g.pieces[-1]["vx"] == 0.0 and not g.pieces[-1]["rest"]
     assert g.take_events() == ["place"]
     # 连击回宽: 裁窄后连续 3 次完美 → grow (两轴各 +GROW, 封顶 BOX0)
     g.placed_rt = 0.0
@@ -5428,15 +5428,19 @@ def test_stack():
         st.grace = 0.0
         st._place(top[st.axis] - st.size() - 0.05)       # 没搭上 (太早): 整块掉在背后
         assert st.state == "over" and st.pieces[-1]["sg"] == -1.0
+        assert abs(st.pieces[-1][st.axis] - (top[st.axis] - st.size() - 0.05)) < 1e-9
         for _ in range(30):
             st.step(1 / 60.0)
         st.start()
         app._stack_drain()
+        axm = st.axis                               # 没搭上整块掉: pos 是沿切落轴的坐标 (同 mover)
         n = 0
         while st.state == "play" and n < 400:            # 没人放 → 滑过塔顶: 整块掉在塔前
             st.step(1 / 60.0)
             n += 1
         assert st.state == "over" and st.pieces[-1]["sg"] == 1.0
+        oth = "z" if axm == "x" else "x"
+        assert abs(st.pieces[-1][axm] - st.pos) < 1e-9 and st.pieces[-1][oth] == st.layers[-1][oth]
         # 遮挡: 背面碎块中心投影点落在塔的轮廓里 → 画完仍是塔色; 贴塔左边露出的一窄条
         # 可见; 镜像的 +x 侧碎块在塔前 → 盖住塔色
         st.start()
@@ -5479,10 +5483,93 @@ def test_stack():
         ib = calls.index((-1.8, yc, 0.0, 0.6, 3.0))
         it = calls.index((T["x"], n - 0.5, T["z"], T["w"], T["d"]))
         assert ib < it < calls.index((1.8, yc, 0.0, 0.6, 3.0)), calls
+        # 碎块落到下方塔层/已停碎块上就停住叠在那 (用户反馈「掉下去的位置有层塔应该叠在
+        # 上面, 而不是消失」; 原版下方塔层是 cannon 静态体): 直落无漂移, 支撑面 = 这一步
+        # 跨过的最高那个面, 两轴重叠都要 ≥ LAND_MIN
+        g = S.Game(best=0)
+        g.press()
+        g._place(g.layers[0]["x"] - 1.2)         # L1 早按 1.2: 留 [-1.5,0.3]; 露出 A 背后无人接
+        g._place(g.layers[-1]["z"] - 0.6)        # L2 (z) 早按 0.6: 留 z [-1.5,0.9]; 露出 B 同样掉走
+        g._place(g.layers[-1]["x"] + 0.6)        # L3 晚按 0.6: 留 [-0.9,0.3]; 露出 C [0.3,0.9] 塔前
+        c = g.pieces[-1]
+        g._place(g.layers[-1]["z"])              # L4 完美
+        g._place(g.layers[-1]["x"] + 0.6)        # L5 晚按 0.6: 留 [-0.3,0.3]; 露出 D [0.3,0.9]
+        d = g.pieces[-1]
+        assert len(g.pieces) == 4 and g.score == 5 and not c["rest"]
+        g.v = 0.0                                # 滑块停住, 只推碎块物理
+        g.take_events()
+        for _ in range(240):
+            g.step(1 / 60.0)
+        assert g.pieces == [c, d] and c["rest"] and d["rest"] and not g.falling()
+        assert abs(c["y"] - 1.5) < 1e-9 and abs(d["y"] - 2.5) < 1e-9   # C 掉两层停底座上, D 掉三层叠 C 上
+        assert c["sg"] == 1.0 and d["sg"] == 1.0 and c["vx"] == c["vy"] == c["vz"] == 0.0
+        for _ in range(60):                      # 停住后不再动
+            g.step(1 / 60.0)
+        assert abs(c["y"] - 1.5) < 1e-9 and abs(d["y"] - 2.5) < 1e-9
+        # 停住的背面碎块画在踩着的那层之后、同层塔层之前 (让同层塔层盖住它)
+        g2 = S.Game(best=0)
+        g2.press()
+        g2._place(g2.layers[0]["x"] + 1.2)      # L1 晚按 1.2: 留 [-0.3,1.5]
+        g2._place(g2.layers[-1]["z"])           # L2 完美
+        g2._place(g2.layers[-1]["x"] - 0.6)     # L3 早按 0.6: 留 [-0.3,0.9]; 露出 [-0.9,-0.3] 塔背后
+        e = g2.pieces[-1]
+        g2.v = 0.0
+        for _ in range(120):
+            g2.step(1 / 60.0)
+        assert e["rest"] and e["sg"] == -1.0 and abs(e["y"] - 1.5) < 1e-9   # 掉两层停在底座上
+        calls = []
+        dash.App._stack_put = lambda self, sc, x, y, z, w, d, *a, **k: \
+            calls.append((x, y, z, w, d)) or orig_put(self, sc, x, y, z, w, d, *a, **k)
+        try:
+            g2.cam = float(len(g2.layers) - 1)
+            app.st, keep_st = g2, app.st
+            app._stack_scene()
+            app.st = keep_st
+        finally:
+            dash.App._stack_put = orig_put
+
+        def idx(x, y, w):
+            return next(i for i, c in enumerate(calls)
+                        if abs(c[0] - x) < 1e-9 and abs(c[1] - y) < 1e-9 and abs(c[3] - w) < 1e-9)
+        assert idx(0.0, 0.5, 3.0) < idx(-0.6, 1.5, 0.6) < idx(0.6, 1.5, 1.8), calls
+        # 最小支撑: 两轴重叠都要 ≥ LAND_MIN, 只擦个边 = 没搭着继续掉
+        g3 = S.Game(best=0)
+        g3.press()
+        g3.v = 0.0
+        g3.layers.append({"x": 0.0, "z": 0.5, "w": 3.0, "d": 2.2})     # L1: z [-0.6,1.6]
+
+        def mk(zc, d):
+            return {"x": 0.0, "y": 3.5, "z": zc, "w": 0.6, "d": d, "i": 2, "sg": 1.0,
+                    "rest": False, "vx": 0.0, "vy": 0.0, "vz": 0.0}
+        on, off = mk(1.40, 0.30), mk(1.60, 0.20)    # 与 L1 的 z 重叠 0.35 / 0.10
+        g3.pieces = [on, off]
+        for _ in range(240):
+            g3.step(1 / 60.0)
+        assert on["rest"] and abs(on["y"] - 2.5) < 1e-9 and off not in g3.pieces
+        # 没搭上整块掉: 下方有层托着也停住
+        g4 = S.Game(best=0)
+        g4.press()
+        g4._place(g4.layers[0]["x"] + 1.2)     # L1 晚按 1.2: 留 [-0.3,1.5]
+        g4._place(g4.layers[-1]["z"])          # L2 完美
+        g4._miss(g4.layers[-1]["x"] - 1.8 - 0.3)   # 太早: 整块 [-2.4,-0.6], 底座托着 0.9
+        m = g4.pieces[-1]
+        g4.v = 0.0
+        for _ in range(120):
+            g4.step(1 / 60.0)
+        assert g4.state == "over" and m["rest"] and m["sg"] == -1.0 and abs(m["y"] - 1.5) < 1e-9
+        assert abs(m["x"] + 1.5) < 1e-9 and m["z"] == 0.0     # 整块落在滑块当时的位置 (x 轴滑块 pos 是 x)
+        # 帧率: 停在塔上的碎块不算在动 (结算后回 10fps), 还在掉的才算
+        app.tool = "stack"
+        app.st.pieces = [dict(c)]
+        app.st.state = "over"
+        assert app.fps_target() == 10
+        app.st.pieces.append(dict(m, rest=False))
+        assert app.fps_target() == dash.App.STACK_FPS
+        app.st.state = "play"
     finally:
         dash.App._stack_play = orig_play
     print("stack OK  (geometry/cut/perfect-grow/miss/backdate/debounce/sfx/grid/"
-          "frame/save/render/sprites/back-piece)")
+          "frame/save/render/sprites/back-piece/landing)")
 
 
 if __name__ == "__main__":
