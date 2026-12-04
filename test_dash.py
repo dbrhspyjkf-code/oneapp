@@ -5403,10 +5403,86 @@ def test_stack():
         assert len(app._st_spr) <= 128
         thin = app._stack_sprite(0.02, 2.0, ((10, 20, 30),) * 3)[0]
         assert thin.get_width() >= 1 and thin.get_height() >= 1
+        # 背面碎块 (用户反馈: 按早了切掉的部分落在塔前 — 错): 露出段在哪一侧由按下
+        # 时机定 — 早按 = 切落轴 -侧 (相机在 +x+y+z, 那是塔背后) sg=-1, 晚按 +侧 sg=+1;
+        # 没搭上整块掉: 太早 -1 / 滑过 +1
+        st.start()
+        app._stack_drain()
+        for ax in ("x", "z"):
+            while st.axis != ax:
+                st.grace = 0.0
+                st._place(st.layers[-1][st.axis])
+                app._stack_drain()
+            st.grace = 0.0
+            st._place(st.layers[-1][ax] - 0.6)           # 早按 → 背面
+            p = st.pieces[-1]
+            assert p["sg"] == -1.0 and p[ax] < st.layers[-1][ax]
+            ax2 = "x" if ax == "z" else "z"              # 轴已切换: 晚按 → 塔前
+            st.grace = 0.0
+            st._place(st.layers[-1][ax2] + 0.6)
+            p = st.pieces[-1]
+            assert p["sg"] == 1.0 and p[ax2] > st.layers[-1][ax2]
+        st.start()
+        app._stack_drain()
+        top = st.layers[-1]
+        st.grace = 0.0
+        st._place(top[st.axis] - st.size() - 0.05)       # 没搭上 (太早): 整块掉在背后
+        assert st.state == "over" and st.pieces[-1]["sg"] == -1.0
+        for _ in range(30):
+            st.step(1 / 60.0)
+        st.start()
+        app._stack_drain()
+        n = 0
+        while st.state == "play" and n < 400:            # 没人放 → 滑过塔顶: 整块掉在塔前
+            st.step(1 / 60.0)
+            n += 1
+        assert st.state == "over" and st.pieces[-1]["sg"] == 1.0
+        # 遮挡: 背面碎块中心投影点落在塔的轮廓里 → 画完仍是塔色; 贴塔左边露出的一窄条
+        # 可见; 镜像的 +x 侧碎块在塔前 → 盖住塔色
+        st.start()
+        app._stack_drain()
+        for _ in range(6):
+            st.grace = 0.0
+            st._place(st.layers[-1][st.axis])
+            app._stack_drain()
+        st.cam = len(st.layers) - 1
+        st.flash, st.ring, st.sparks, st.grace = 0.0, None, [], 9.0
+        n = len(st.layers)
+        yc = n - 1.3                                    # 顶层 (全宽 3×3) 中心下落 0.8
+
+        def put(x, y, z):                               # 世界点 → 场景像素
+            return tuple(int(round(v)) for v in S.proj(
+                x, y, z, dash.App.STACK_S, dash.W // 2, dash.App.STACK_CY, st.cam))
+
+        def px(pt):
+            return app._stack_scene().get_at(pt)[:3]
+        pc, pf, pk = put(-1.8, yc, 0.0), put(1.8, yc, 0.0), put(-1.95, yc, 1.5)
+        c0, f0, k0 = px(pc), px(pf), px(pk)
+        back = {"x": -1.8, "y": yc, "z": 0.0, "w": 0.6, "d": 3.0, "i": n - 1,
+                "sg": -1.0, "vx": 0.0, "vy": 0.0, "vz": 0.0}
+        st.pieces = [back]
+        assert px(pc) == c0 and px(pk) != k0 and px(pf) == f0
+        front = dict(back, x=1.8, sg=1.0)
+        st.pieces = [front]
+        assert px(pf) != f0 and px(pc) == c0
+        # 绘制次序: 背面碎块 → 塔 → 前面碎块
+        calls = []
+        orig_put = dash.App._stack_put
+        dash.App._stack_put = lambda self, sc, x, y, z, w, d, *a, **k: \
+            calls.append((x, y, z, w, d)) or orig_put(self, sc, x, y, z, w, d, *a, **k)
+        try:
+            st.pieces = [front, back]
+            app._stack_scene()
+        finally:
+            dash.App._stack_put = orig_put
+        T = st.layers[-1]
+        ib = calls.index((-1.8, yc, 0.0, 0.6, 3.0))
+        it = calls.index((T["x"], n - 0.5, T["z"], T["w"], T["d"]))
+        assert ib < it < calls.index((1.8, yc, 0.0, 0.6, 3.0)), calls
     finally:
         dash.App._stack_play = orig_play
     print("stack OK  (geometry/cut/perfect-grow/miss/backdate/debounce/sfx/grid/"
-          "frame/save/render/sprites)")
+          "frame/save/render/sprites/back-piece)")
 
 
 if __name__ == "__main__":

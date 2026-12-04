@@ -10015,8 +10015,10 @@ class App:
         return sp
 
     def _stack_scene(self):
-        """场景面 (320×场景高): 背景 → 星点 → 塔 (自下而上) → 顶层闪光 → 碎块 →
-        滑块 → 完美特效. 碎块永远在塔的 +x/+z 侧 (滑块只朝正向走), 故塔后画即在前."""
+        """场景面 (320×场景高): 背景 → 星点 → 背面碎块 → 塔 (自下而上) → 顶层闪光
+        → 前面碎块 → 滑块 → 完美特效. 露出段在塔前还是背后由按下时机决定: 按晚了
+        在切落轴的 +x/+z 侧 (塔前, 塔后画); 按早了在 -x/-z 侧 (相机在 +x+y+z,
+        那是塔的背后, 先画让塔盖住, 只露出贴着塔侧边的一窄条)."""
         g = self.st
         w, h = W, self.STACK_BOT - self.STACK_TOP
         s = self.STACK_S
@@ -10038,6 +10040,13 @@ class App:
             sc.fill(scol, (x, (y + dy) % h, r, r))
         hue = stackmod.hue_of(self.th("accent"))
         n = len(g.layers)
+
+        def piece(p):
+            self._stack_put(sc, p["x"], p["y"], p["z"], p["w"], p["d"],
+                            stackmod.layer_rgb(hue, p["i"]), s, cx, cy, cam)
+        for p in g.pieces:
+            if p.get("sg", 1.0) < 0:              # 背面碎块: 先画, 塔盖住它
+                piece(p)
         for i in range(max(0, n - 14), n):
             L = g.layers[i]
             self._stack_put(sc, L["x"], i + 0.5, L["z"], L["w"], L["d"],
@@ -10048,8 +10057,8 @@ class App:
                             self._ST_WHITE, s, cx, cy, cam,
                             alpha=int(255 * 0.85 * min(1.0, g.flash)))
         for p in g.pieces:
-            self._stack_put(sc, p["x"], p["y"], p["z"], p["w"], p["d"],
-                            stackmod.layer_rgb(hue, p["i"]), s, cx, cy, cam)
+            if p.get("sg", 1.0) >= 0:             # 前面碎块: 塔后画 = 在塔前
+                piece(p)
         mv = g.mover()
         if mv:
             self._stack_put(sc, mv[0], mv[1], mv[2], mv[3], mv[4],

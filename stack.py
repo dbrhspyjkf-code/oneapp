@@ -254,10 +254,11 @@ class Game:
                 new["z"] = (top["z"] + pos) / 2.0
                 new["d"] = overlap
             # 露出部分 → 碎块 (方块外侧那一段, 向外飘着掉); 中心 = 留下段的
-            # 中心 ± (重叠+露出)/2 = 留下段中心 ± 边长/2
+            # 中心 ± (重叠+露出)/2 = 留下段中心 ± 边长/2. sg = 露出段在切落轴的
+            # 哪一侧: 按晚了 +1 (塔前), 按早了 -1 (塔的背后, 渲染要让塔盖住它)
             sg = 1.0 if delta > 0 else -1.0
             p = {"x": new["x"], "z": new["z"], "y": y + BOX_H / 2.0,
-                 "w": new["w"], "d": new["d"], "i": y,
+                 "w": new["w"], "d": new["d"], "i": y, "sg": sg,
                  "vx": 0.0, "vy": 0.0, "vz": 0.0}
             if ax == "x":
                 p["x"] = new["x"] + sg * size / 2.0
@@ -287,7 +288,7 @@ class Game:
         p = {"x": top["x"] if ax == "x" else pos,
              "z": pos if ax == "x" else top["z"],
              "y": len(self.layers) + BOX_H / 2.0,
-             "w": top["w"], "d": top["d"], "i": len(self.layers),
+             "w": top["w"], "d": top["d"], "i": len(self.layers), "sg": sg,
              "vx": sg * DRIFT if ax == "x" else 0.0, "vy": 0.0,
              "vz": sg * DRIFT if ax == "z" else 0.0}
         self.pieces.append(p)
