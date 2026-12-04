@@ -1787,9 +1787,9 @@ def test_settings_app():
 
 
 def test_app_tab():
-    """设置·APP 页签 (槽位模型 2026-12-04): 主页 dock = 7 槽位 (键 3-9,
-    缺省 3空 4想法 5电台 6行情 7新闻 8邮件 9工具), 槽位块在前工具块在后;
-    槽位行 Enter=引导 (空槽/工具槽各得其所); T 网格显隐 (槽位条目不适用);
+    """设置·APP 页签 (槽位模型 2026-12-04): 主页 dock = 6 槽位 (键 4-9,
+    缺省 4想法 5电台 6行情 7新闻 8邮件 9工具), 槽位块在前工具块在后;
+    槽位行 Enter=引导 (工具槽锁死); T 网格显隐 (槽位条目不适用);
     W/S 槽内换位 (末槽锁)/网格内排序, 跨块不动."""
     import oneapp as dash
     pygame.init()
@@ -1799,31 +1799,25 @@ def test_app_tab():
     dash.SETTINGS_FILE = os.path.join(tmp, "settings.json")
     app = dash.App(FakeNet())
     app.tool = "set"
-    # 缺省: 4 页签; 槽位块 3-9 + 工具块 1-9,0; dock/网格缺省内容
+    # 缺省: 4 页签; 槽位块 4-9 + 工具块 1-9,0; dock/网格缺省内容
     assert app.SET_TABS == ("卡片", "账户", "主题", "APP")
     app.set_tab = 3
     rows = app._set_rows()
-    assert [r[1] for r in rows][:7] == ["3·空", "4·想法", "5·电台", "6·行情",
+    assert [r[1] for r in rows][:6] == ["4·想法", "5·电台", "6·行情",
                                         "7·新闻", "8·邮件", "9·工具"]
     assert [t for t, _ in app._apps_dock()] == dash.DOCK_DEFAULT
     assert [t for t, _ in app._apps_grid()] == [t for t, _ in dash.TOOL_APPS]
-    assert rows[7][1] == "1·汇率" and rows[-1][1] == "0·设置"
+    assert rows[6][1] == "1·汇率" and rows[-1][1] == "0·设置"
     app.draw(canvas)                          # APP 页签渲染冒烟 (双胶囊)
-    # 槽位行 Enter (非替换态) = 引导; 空槽/占用槽/工具槽文案各不同
-    app.set_sel = 0                           # 3·空
+    # 槽位行 Enter (非替换态) = 引导; 9·工具 锁死
+    app.set_sel = 0
     app.key(pygame.K_RETURN)
     assert app.osd[0].startswith("在工具块选新 app")
-    app.set_sel = 1                           # 4·想法
-    app.key(pygame.K_RETURN)
-    assert app.osd[0].startswith("在工具块选新 app")
-    app.set_sel = 6                           # 9·工具
+    app.set_sel = 5
     app.key(pygame.K_RETURN)
     assert app.osd[0].startswith("工具固定在主页")
-    # T: 空槽引导填槽; 槽位条目不设网格显隐; set 锁定; 网格条目显隐
+    # T: 槽位条目不设网格显隐; set 锁定; 网格条目显隐
     app.set_sel = 0
-    app.key(pygame.K_t)
-    assert app.osd[0].startswith("空槽")
-    app.set_sel = 1
     app.key(pygame.K_t)
     assert app.osd[0].startswith("想法 在主页槽")
     app.set_sel = [r[0] for r in rows].index("app:set")
@@ -1835,27 +1829,27 @@ def test_app_tab():
     app.draw(canvas)                          # 过滤后网格渲染冒烟 (9 卡)
     app.key(pygame.K_t)
     assert "music" in [t for t, _ in app._apps_grid()]
-    # W/S: 槽内换位 (键随槽走, 空槽可移); 表首/末槽/工具槽/跨块不动
-    app.set_sel = 1                           # 4·想法 S → 想法到槽 5
+    # W/S: 槽内换位 (键随槽走); 表首/末槽/工具槽/跨块不动; 网格内排序
+    app.set_sel = 0                           # 4·想法 S → 想法到槽 5
     app.key(pygame.K_s)
-    assert [t for t, _ in app._apps_dock()][1:3] == ["radio", "idea"]
+    assert [t for t, _ in app._apps_dock()][:2] == ["radio", "idea"]
     assert app._set_rows()[app.set_sel][0] == "app:idea"   # 光标跟随
     app.key(pygame.K_w)                       # W 换回
-    assert [t for t, _ in app._apps_dock()][1:3] == ["idea", "radio"]
-    app.set_sel = 5                           # 槽 8 的邮件 S → 末槽锁, 不动
+    assert [t for t, _ in app._apps_dock()][:2] == ["idea", "radio"]
+    app.set_sel = 4                           # 槽 8 的邮件 S → 末槽锁, 不动
     app.key(pygame.K_s)
-    assert [t for t, _ in app._apps_dock()][5:] == ["mail", "tools"]
-    app.set_sel = 6                           # 9·工具 W → 工具槽锁死
+    assert [t for t, _ in app._apps_dock()][4:] == ["mail", "tools"]
+    app.set_sel = 5                           # 9·工具 W → 工具槽锁死
     app.key(pygame.K_w)
-    assert [t for t, _ in app._apps_dock()][5:] == ["mail", "tools"]
-    app.set_sel = 7                           # 网格首行 W → 跨块不动
+    assert [t for t, _ in app._apps_dock()][4:] == ["mail", "tools"]
+    app.set_sel = 6                           # 网格首行 W → 跨块不动
     app.key(pygame.K_w)
     assert [t for t, _ in app._apps_grid()][:2] == ["fx", "unit"]
     app.set_sel = [r[0] for r in app._set_rows()].index("app:unit")
     app.key(pygame.K_s)                       # 网格内: unit 与 cal 换位
     gorder = [t for t, _ in app._apps_grid()]
     assert gorder[1] == "cal" and gorder[2] == "unit"
-    app.set_sel = 6 + len(gorder)             # 网格表尾 S 不动
+    app.set_sel = 5 + len(gorder)             # 网格表尾 S 不动
     app.key(pygame.K_s)
     assert [t for t, _ in app._apps_grid()] == gorder
     # 落盘: settings.json = order/dock/tools 三键
@@ -1863,15 +1857,15 @@ def test_app_tab():
     disk = json_mod.load(open(dash.SETTINGS_FILE))
     assert set(disk["apps"]) == {"order", "dock", "tools"}
     assert disk["apps"]["dock"] == [t for t, _ in app._apps_dock()]
-    print("app tab OK (slots 3-9 + empty/default dock/grid rows/slot guide+"
-          "lock/T visibility/slot+grid W-S with locks/persist)")
+    print("app tab OK (slots 4-9/default dock/grid rows/slot guide+lock/"
+          "T visibility/slot+grid W-S with locks/persist)")
 
 
 def test_app_dock_swap():
     """主页 dock 槽位顶替 (用户定版流程): 工具块 Enter 堆塔 → 替换模式 →
-    主页块 Enter 行情 → 堆塔占槽 6 (行情落网格); 空槽直上 (无人被顶);
-    取消三路; 工具槽不可顶替; 主页 3-9 槽位直开; 网格开被顶页面;
-    旧 home/6槽 dock 配置迁移."""
+    主页块 Enter 行情 → 堆塔占槽 6 (行情落网格); 取消三路; 工具槽不可
+    顶替; 主页 4-9 纯快捷键直开 (无光标, 方向键翻页); 网格开被顶页面;
+    旧 home/7槽 dock 配置迁移."""
     import oneapp as dash
     pygame.init()
     pygame.display.set_mode((1, 1))
@@ -1881,7 +1875,7 @@ def test_app_dock_swap():
     app = dash.App(FakeNet())
     app.tool = "set"
     app.set_tab = 3
-    # 用户例: 堆塔顶行情 → dock 3空 4想法 5电台 6堆塔 7新闻 8邮件 9工具
+    # 用户例: 堆塔顶行情 → dock 4想法 5电台 6堆塔 7新闻 8邮件 9工具
     rows = app._set_rows()
     app.set_sel = [r[0] for r in rows].index("app:stack")
     app.key(pygame.K_RETURN)                  # 工具块 Enter → 替换模式
@@ -1893,22 +1887,20 @@ def test_app_dock_swap():
     app.key(pygame.K_RETURN)                  # 主页块 Enter → 成交
     assert app.app_swap is None
     assert [t for t, _ in app._apps_dock()] == \
-        ["", "idea", "radio", "stack", "news", "mail", "tools"]
+        ["idea", "radio", "stack", "news", "mail", "tools"]
     assert app.osd[0] == "堆塔 上主页·6 · 行情 回工具"
     assert app._set_rows()[app.set_sel][0] == "app:stack"  # 光标随堆塔
     assert "fin" in [t for t, _ in app._apps_grid()]        # 行情落网格
     import json as json_mod
     disk = json_mod.load(open(dash.SETTINGS_FILE))
-    assert disk["apps"]["dock"][3] == "stack"
+    assert disk["apps"]["dock"][2] == "stack"
     assert disk["apps"]["tools"].get("fin") is True          # 被顶的显式可见
     assert "home" not in disk["apps"]                        # 旧 home 模型退役
-    # 主页槽位键: 6 → 堆塔 (app); 4 → 想法 (页); 9 → 工具 (页); 3 空槽无动作
+    # 主页槽位键直开 (无光标): 6 → 堆塔 (app); 4 → 想法 (页); 9 → 工具 (页);
+    # 方向键翻页 (原行为回归); Enter 无动作
     app.tool = None
     app.page = 0
-    app.dsel = 0
-    app.draw(canvas)                          # 主页 7 槽无框均分渲染冒烟
-    app.key(pygame.K_3)
-    assert app.tool is None and app.page == 0
+    app.draw(canvas)                          # 主页 6 槽无框大字渲染冒烟
     app.key(pygame.K_6)
     assert app.tool == "stack"
     app.key(pygame.K_ESCAPE)
@@ -1920,6 +1912,12 @@ def test_app_dock_swap():
     app.key(pygame.K_9)
     assert app.page == 5
     app.key(pygame.K_ESCAPE)
+    app.key(pygame.K_RIGHT)                   # 主页方向键翻页 (无光标)
+    assert app.page == 1
+    app.key(pygame.K_ESCAPE)                  # 想法页 Esc 回主页
+    assert app.page == 0
+    app.key(pygame.K_RETURN)                  # Enter 无动作
+    assert app.page == 0 and app.tool is None
     # 网格: 被顶的行情是网格卡, 打开 = 翻到行情页
     grid = [t for t, _ in app._apps_grid()]
     app.page = 5
@@ -1927,22 +1925,10 @@ def test_app_dock_swap():
     app.key(pygame.K_RETURN)
     assert app.page == 3 and app.tool is None
     app.key(pygame.K_ESCAPE)
-    # 空槽直上: 邮件 Enter → 替换模式 → 3·空 Enter → 上槽 3, 无人被顶
+    # 取消三路: Esc (留设置页) / 选工具块行 (引导不弃态) / 再按自己
     app.page = 0
     app.tool = "set"
     app.set_tab = 3
-    rows = app._set_rows()
-    app.set_sel = [r[0] for r in rows].index("app:timer")
-    app.key(pygame.K_RETURN)
-    assert app.app_swap == "timer"
-    rows = app._set_rows()
-    app.set_sel = [r[0] for r in rows].index("app:")        # 3·空 行
-    app.key(pygame.K_RETURN)
-    assert app.app_swap is None
-    assert [t for t, _ in app._apps_dock()][0] == "timer"
-    assert app.osd[0] == "计时器 上主页·3"                   # 无「回工具」尾
-    assert "timer" not in [t for t, _ in app._apps_grid()]
-    # 取消三路: Esc (留设置页) / 选工具块行 (引导不弃态) / 再按自己
     rows = app._set_rows()
     app.set_sel = [r[0] for r in rows].index("app:lot")
     app.key(pygame.K_RETURN)
@@ -1986,19 +1972,23 @@ def test_app_dock_swap():
     assert [t for t, _ in app._apps_dock()] == dash.DOCK_DEFAULT
     g = [t for t, _ in app._apps_grid()]
     assert g[0] == "music" and g[1] == "fx" and "mail" not in g
-    # 6 槽旧 dock (本日槽位模型第一版) → 前补空槽迁移
-    app.cfg["apps"]["dock"] = ["idea", "radio", "fin", "news", "stack",
-                               "tools"]
+    # 7 槽旧 dock 迁移: 空槽版去空 / 满员版去首
+    app.cfg["apps"]["dock"] = ["", "idea", "radio", "fin", "news",
+                               "stack", "tools"]
     assert [t for t, _ in app._apps_dock()] == \
-        ["", "idea", "radio", "fin", "news", "stack", "tools"]
+        ["idea", "radio", "fin", "news", "stack", "tools"]
+    app.cfg["apps"]["dock"] = ["mail", "idea", "radio", "fin", "news",
+                               "stack", "tools"]
+    assert [t for t, _ in app._apps_dock()] == \
+        ["idea", "radio", "fin", "news", "stack", "tools"]
     # 破损 dock (重复/未知 id/末槽非工具) → 回缺省
     app.cfg["apps"]["dock"] = ["fx", "fx", "bogus", "mail", "idea",
-                               "radio", "fin"]
+                               "radio"]
     assert [t for t, _ in app._apps_dock()] == dash.DOCK_DEFAULT
     app.draw(canvas)                          # 迁移后渲染冒烟
-    print("app dock swap OK (user flow stack-over-fin/empty slot direct/"
-          "slot key inherits/displaced page in grid+opens/cancel 3-way/"
-          "tools lock/home keys 3-9/migration home+6slot/corrupt dock)")
+    print("app dock swap OK (user flow stack-over-fin/slot key direct/"
+          "arrows flip pages/displaced page in grid+opens/cancel 3-way/"
+          "tools lock/migration home+7slot/corrupt dock)")
 
 
 def test_cloud():
