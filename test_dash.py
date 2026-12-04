@@ -1945,23 +1945,53 @@ def test_app_dock_max():
     rows = app._set_rows()
     app.set_sel = [r[0] for r in rows].index("app:tv")
     app.key(pygame.K_RETURN)
-    assert app.osd[0] == "主页最多 %d 个, 请先关一个" % dash.DOCK_MAX
+    # 满 6 → 替换模式 (2026-12-04 用户定版): 不落盘, 待上标记 + 引导提示
+    assert app.app_swap == "tv"
+    assert app.osd[0].startswith("主页已满 6")
     assert len(app._apps_home()) == 6
-    assert not app.cfg["apps"]["home"].get("tv")    # 拒绝即不写键
+    assert not app.cfg["apps"]["home"].get("tv")    # 待上不写键
     import json as json_mod
     disk = json_mod.load(open(dash.SETTINGS_FILE))
-    assert not disk["apps"]["home"].get("tv")          # 拒绝即不落盘
+    assert not disk["apps"]["home"].get("tv")          # 待上不落盘
+    # 替换成交: 在主页块选 fx 换下 → tv 上主页, 计数仍 6, 光标随 tv 跳组
     rows = app._set_rows()
-    app.set_sel = [r[0] for r in rows].index("app:fx")  # 关 fx 让位
+    app.set_sel = [r[0] for r in rows].index("app:fx")
     app.key(pygame.K_RETURN)
-    assert len(app._apps_home()) == 5
-    assert app._set_rows()[app.set_sel][0] == "app:fx"  # 光标仍在 fx 行
+    assert app.app_swap is None
+    assert [t for t, _ in app._apps_home()] == \
+        ["unit", "cal", "lot", "timer", "music", "tv"]
+    assert app._set_rows()[app.set_sel][0] == "app:tv"
+    assert app.osd[0] == "电视 上主页, 汇率 回工具"
+    disk = json_mod.load(open(dash.SETTINGS_FILE))
+    assert not disk["apps"]["home"].get("fx") \
+        and disk["apps"]["home"].get("tv") is True      # 成交即落盘
+    # 取消路径: 再满员 → 待上; Esc 取消 / 再按自己取消 / 选工具块引导
     rows = app._set_rows()
-    app.set_sel = [r[0] for r in rows].index("app:tv")
+    app.set_sel = [r[0] for r in rows].index("app:fx")
+    app.key(pygame.K_RETURN)                       # fx 想回主页 → 又满
+    assert app.app_swap == "fx"
+    app.draw(canvas)                    # 替换模式渲染冒烟 (待上标记+hint)
+    app.key(pygame.K_ESCAPE)                       # Esc 取消 (留设置页)
+    assert app.app_swap is None and app.tool == "set"
+    app.key(pygame.K_RETURN)                       # 再进替换模式
+    assert app.app_swap == "fx"
+    rows = app._set_rows()
+    app.set_sel = [r[0] for r in rows].index("app:stack")
+    app.key(pygame.K_RETURN)                       # 选了工具块行 → 引导
+    assert app.app_swap == "fx"
+    assert app.osd[0].startswith("在主页块选被换下的")
+    rows = app._set_rows()
+    app.set_sel = [r[0] for r in rows].index("app:fx")
+    app.key(pygame.K_RETURN)                       # 再按待上自己 = 取消
+    assert app.app_swap is None
+    # 切页签弃替换态
     app.key(pygame.K_RETURN)
-    assert "tv" in [t for t, _ in app._apps_home()]
+    assert app.app_swap == "fx"
+    app.key(pygame.K_LEFT)
+    assert app.app_swap is None and app.set_tab == 2
     # 分组视图: 主页块 = 换算/万年历/彩票/计时器/音乐/电视, 关着的 fx
     # 落工具块头部, 分隔线画在块间 (ri == n_home)
+    app.set_tab = 3                          # 切回 APP 页签
     rows = app._set_rows()
     labs = [r[1] for r in rows]
     assert labs[:6] == ["1·换算", "2·万年历", "3·彩票", "4·计时器",
@@ -2009,8 +2039,9 @@ def test_app_dock_max():
     assert app.page == 0 and app.dsel == 5
     app.key(pygame.K_RETURN)                  # Enter 打开第 6 卡 sched
     assert app.tool == "sched"
-    print("app dock max OK (7th rejected+osd/swap-in/norm clamp/"
-          "boot persist/compact 6 chips/0 direct+cursor-to-6 enter)")
+    print("app dock max OK (full→replace mode: pick-from-home/esc+self+"
+          "wrong-block cancel/tab-switch discard/norm clamp/boot persist/"
+          "compact 6 chips/0 direct+cursor-to-6 enter)")
 
 
 def test_cloud():
@@ -5432,6 +5463,11 @@ def test_stack():
 
 
 if __name__ == "__main__":
+    # 套件级 settings 隔离兜底 (2026-12-04): 个别测试忘 override 也不碰
+    # 设备真档 (单测内 override 会再覆盖, 不受影响)
+    import oneapp as _dash0
+    _st0 = tempfile.mkdtemp(prefix="oneapp")
+    _dash0.SETTINGS_FILE = os.path.join(_st0, "settings.json")
     test_lunar()
     test_wx()
     test_fetchers()

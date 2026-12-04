@@ -1779,6 +1779,7 @@ class App:
         self._apps_boot_norm()                # 主页 dock >6 个关掉排序靠后的
         self.set_tab = 0                       # 设置页签 (0=卡片 1=主题)
         self.set_sel = 0                       # 页签内行光标
+        self.app_swap = None                   # APP 页签替换模式待上 app
         self.set_edit = None                   # None=常态 glm/ds=KEY 弹窗
         self.reg = None                        # 注册表单态 {name,invite,field}
         self.reg_busy = False                  # 注册提交中 (防重复)
@@ -5296,6 +5297,9 @@ class App:
                     else:                        # 表单 → 回列表 (不保存)
                         self.sched_form = None
                         self.ime_clear()
+                elif self.tool == "set" and self.app_swap:
+                    self.app_swap = None          # 替换模式 Esc = 取消 (留设置)
+                    self.osd = ("已取消替换", time.monotonic() + 2)
                 else:
                     self.tool_close()
                 return True
@@ -5673,11 +5677,25 @@ class App:
             home[tid] = False
         else:                             # OFF → ON 须 ≤DOCK_MAX 个
             if len([t for t in order if home.get(t)]) >= DOCK_MAX:
-                self.osd = ("主页最多 %d 个, 请先关一个" % DOCK_MAX,
-                            time.monotonic() + 2.5)
+                # 满员 → 替换模式 (2026-12-04 用户定版): 挑一个主页 app
+                # 换下, 而不是让人自己去关 (Esc 取消)
+                self.app_swap = tid
+                self.osd = ("主页已满 %d · 在主页块 Enter 换下一个 · "
+                            "Esc 取消" % DOCK_MAX, time.monotonic() + 3)
                 return
             home[tid] = True
         self._apps_save(order, home, tools)
+
+    def _app_home_swap(self, new, old):
+        """替换模式成交: old 换下回工具块, new 占位上主页 (计数不变)."""
+        order, home, tools = self._apps_norm()
+        home[old] = False
+        home[new] = True
+        self.app_swap = None
+        self._apps_save(order, home, tools)
+        self.osd = ("%s 上主页, %s 回工具" % (APP_NAMES[new], APP_NAMES[old]),
+                    time.monotonic() + 2.5)
+        self.set_sel = [r[0] for r in self._set_rows()].index("app:%s" % new)
 
     def _app_tools_toggle(self, tid):
         if tid == "set":                  # 设置 = APP 页签唯一入口, 锁定
@@ -5783,6 +5801,7 @@ class App:
             d = 1 if k == pygame.K_RIGHT else -1
             self.set_tab = (self.set_tab + d) % len(self.SET_TABS)
             self.set_sel = 0
+            self.app_swap = None               # 换页签弃替换态
             return True
         if k in (pygame.K_UP, pygame.K_DOWN):
             d = 1 if k == pygame.K_DOWN else -1
@@ -5826,7 +5845,19 @@ class App:
                 self.osd = ("主题: " + THEMES[self.theme_idx]["name"],
                             time.monotonic() + 2)
             elif rid.startswith("app:"):       # Enter = 主页 dock 显/隐
-                self._app_home_toggle(rid.split(":", 1)[1])
+                tid = rid.split(":", 1)[1]
+                if self.app_swap:              # 替换模式: 选主页块换下
+                    _, ah, _ = self._apps_norm()
+                    if ah.get(tid, False):
+                        self._app_home_swap(self.app_swap, tid)
+                    elif tid == self.app_swap:   # 再按自己 = 取消
+                        self.app_swap = None
+                        self.osd = ("已取消替换", time.monotonic() + 2)
+                    else:
+                        self.osd = ("在主页块选被换下的 app · Esc 取消",
+                                    time.monotonic() + 2.5)
+                    return True
+                self._app_home_toggle(tid)
                 # 行随 app 跳组 (主页块↔工具块), 光标不留在别的行上
                 self.set_sel = [r[0] for r in self._set_rows()].index(rid)
             elif rid == "reg":                 # 注册表单 (用户名+邀请码)
@@ -6104,9 +6135,12 @@ class App:
         self._cloud_qr_tick()                  # 扫码登录轮询 (2s 节流)
         tab = self.SET_TABS[self.set_tab]
         self.tool_head(surf, "设置",
-                       "Enter 主页≤%d · T 工具 · W/S 排序" % DOCK_MAX
-                       if tab == "APP"
-                       else "←→ 切页 · ↑↓ 选 · Enter 确认")
+                       ("替换:%s 上主页 · 主页块 Enter 换下 · Esc 取消"
+                        % APP_NAMES.get(self.app_swap, ""))
+                       if tab == "APP" and self.app_swap
+                       else ("Enter 主页≤%d · T 工具 · W/S 排序" % DOCK_MAX
+                             if tab == "APP"
+                             else "←→ 切页 · ↑↓ 选 · Enter 确认"))
         # ── TAB 页签栏 ──
         tabs = self.SET_TABS
         tx = 6
@@ -6149,6 +6183,9 @@ class App:
                                  pygame.Rect(10, y - 2, W - 20, 15),
                                  border_radius=3)
             text(surf, lab, 13, hi if sel else soft, (16, y))
+            if (tab == "APP" and self.app_swap
+                    and rid == "app:%s" % self.app_swap):
+                text(surf, "待上", 10, acc, (128, y))   # 待上主页标记
             if rid.startswith("key:"):
                 if rid == "key:cloud":         # 云地址不掩码 (可直接核对)
                     v = self.cfg.get("cloud_url", "")
@@ -6355,6 +6392,8 @@ class App:
             self.mu_qr.stop()                 # 扫码轮询线程停 (绑定状态留存)
         if self.tool == "tv":
             self.tv_stop()                    # 播放中关 app = 停播
+        if self.tool == "set":
+            self.app_swap = None              # 关设置弃替换态
         self.tool = None
         self.osd = None
 
