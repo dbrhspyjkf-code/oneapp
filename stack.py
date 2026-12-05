@@ -24,6 +24,8 @@ START = -9.0                # 滑入起点 (沿轴; 塔面在 0 附近 ±1.5)
 V0, V_RAMP, V_MAX = 7.5, 0.16, 14.0     # 滑速 (单位/s): 初速 / 每层加速 / 上限
 GRAV = 26.0                 # 碎块重力 (单位/s²); 原版是 cannon 刚体直直下落, 无横向漂移
 LAND_MIN = 0.12              # 碎块落上塔层/已停碎块的最小重叠 (两轴各算), 再小 = 没搭着继续掉
+COM_MARGIN = 0.02            # 碎块重心 (盒中心) 须落在托着它的面之内 (留这点余量), 悬空太多 = 翻下去
+TIP_V = 1.0                  # 翻下去时沿悬出方向滑离的速度 (单位/s); 无旋转, 用滑离近似翻倒
 PERFECT_TOL = 0.22          # |偏差| ≤ min(PERFECT_TOL, 边长×12%) = 完美
 GROW_EVERY, GROW = 3, 0.35  # 连击每满 3 次 → 两轴各回宽 0.35 (上限初始边长)
 HUE_STEP = 4.0              # 每层色相 +4° (car-dash 同款)
@@ -305,35 +307,57 @@ class Game:
 
     def _land(self, p, y0):
         """碎块这一步 (底面 y0−半高 → 当前) 有没有落到下方塔层 / 已停碎块的顶面
-        上 (原版下方塔层是 cannon 静态体, 露出段掉上去就停在那). 落上即就地停住
-        叠在上面, 取这一步跨过的最高那个面; 两轴重叠都得 ≥ LAND_MIN, 只擦个边
-        = 没搭着继续掉."""
+        上, 且停得住. 原版下方塔层是 cannon 静态体、露出段是刚体: 搭上就受支撑,
+        但重心 (盒中心) 得落在托着它的面之内 — 悬空太多重心在外面就绕棱翻下去.
+        规则: 取这一步跨过的最高那个面, 两轴重叠都得 ≥ LAND_MIN (只擦个边 = 没搭
+        着); 再看重心是否落在其中某个支撑面内 (留 COM_MARGIN) — 在 = 就地停住叠在
+        上面; 不在 = 沿悬出方向滑离继续掉 (无旋转, 用滑离近似翻倒), 更下面更宽的层
+        还接得住就停在那."""
         hb = BOX_H / 2.0
         b0, b1 = y0 - hb, p["y"] - hb            # 这一步前后的底面高度
         x0, x1 = p["x"] - p["w"] / 2.0, p["x"] + p["w"] / 2.0
         z0, z1 = p["z"] - p["d"] / 2.0, p["z"] + p["d"] / 2.0
+        best, sups = None, []                    # 最高支撑面高度 + 该高度上托着它的面
 
         def hit(cx, cw, cz, cd, top):
+            nonlocal best, sups
             if top > b0 + 1e-9 or top <= b1 + 1e-9:
-                return False                     # 这一步没跨过这个面
-            if min(x1, cx + cw / 2.0) - max(x0, cx - cw / 2.0) < LAND_MIN:
-                return False
-            return min(z1, cz + cd / 2.0) - max(z0, cz - cd / 2.0) >= LAND_MIN
-        best = None
+                return                           # 这一步没跨过这个面
+            sx0, sx1 = max(x0, cx - cw / 2.0), min(x1, cx + cw / 2.0)
+            sz0, sz1 = max(z0, cz - cd / 2.0), min(z1, cz + cd / 2.0)
+            if sx1 - sx0 < LAND_MIN or sz1 - sz0 < LAND_MIN:
+                return                           # 只擦个边 = 没搭着
+            if best is None or top > best + 1e-9:
+                best, sups = top, []
+            if top >= best - 1e-9:
+                sups.append((cx - cw / 2.0, cx + cw / 2.0, cz - cd / 2.0, cz + cd / 2.0,
+                             (sx1 - sx0) * (sz1 - sz0)))
         n = len(self.layers)
         for i in range(max(0, int(b1) - 2), min(n, int(b0) + 2)):
             L = self.layers[i]
-            if hit(L["x"], L["w"], L["z"], L["d"], i + 1.0):
-                best = i + 1.0
+            hit(L["x"], L["w"], L["z"], L["d"], i + 1.0)
         for q in self.pieces:
-            if q is not p and q.get("rest") and hit(q["x"], q["w"], q["z"], q["d"], q["y"] + hb):
-                best = max(best or 0.0, q["y"] + hb)
+            if q is not p and q.get("rest"):
+                hit(q["x"], q["w"], q["z"], q["d"], q["y"] + hb)
         if best is None:
             return False
-        p["y"] = best + hb
-        p["vx"] = p["vy"] = p["vz"] = 0.0
-        p["rest"] = True
-        return True
+        m = COM_MARGIN
+        for sx0, sx1, sz0, sz1, _ in sups:
+            if sx0 + m <= p["x"] <= sx1 - m and sz0 + m <= p["z"] <= sz1 - m:
+                p["y"] = best + hb               # 重心在支撑面内: 站得住
+                p["vx"] = p["vy"] = p["vz"] = 0.0
+                p["rest"] = True
+                return True
+        sx0, sx1, sz0, sz1, _ = max(sups, key=lambda s: s[4])   # 重心悬出: 朝接触面最大的那块的外侧翻
+        if p["x"] > sx1 - m:
+            p["vx"] = TIP_V
+        elif p["x"] < sx0 + m:
+            p["vx"] = -TIP_V
+        if p["z"] > sz1 - m:
+            p["vz"] = TIP_V
+        elif p["z"] < sz0 + m:
+            p["vz"] = -TIP_V
+        return False
 
     def falling(self):
         """还有碎块在掉 (已停在塔上的不算) — 帧率开关用."""

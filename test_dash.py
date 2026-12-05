@@ -5614,13 +5614,51 @@ def test_stack():
         g4.press()
         g4._place(g4.layers[0]["x"] + 1.2)     # L1 晚按 1.2: 留 [-0.3,1.5]
         g4._place(g4.layers[-1]["z"])          # L2 完美
-        g4._miss(g4.layers[-1]["x"] - 1.8 - 0.3)   # 太早: 整块 [-2.4,-0.6], 底座托着 0.9
+        g4._miss(g4.layers[-1]["x"] - 1.8 - 0.1)   # 太早: 整块 [-2.2,-0.4], 重心 -1.3 还在底座内
         m = g4.pieces[-1]
         g4.v = 0.0
         for _ in range(120):
             g4.step(1 / 60.0)
         assert g4.state == "over" and m["rest"] and m["sg"] == -1.0 and abs(m["y"] - 1.5) < 1e-9
-        assert abs(m["x"] + 1.5) < 1e-9 and m["z"] == 0.0     # 整块落在滑块当时的位置 (x 轴滑块 pos 是 x)
+        assert abs(m["x"] + 1.3) < 1e-9 and m["z"] == 0.0     # 整块落在滑块当时的位置 (x 轴滑块 pos 是 x)
+        # 重心 (用户反馈「切后掉下去的块不能超出下面的块太多, 太多也会掉下去, 考虑重力」):
+        # 搭上了但重心已悬在支撑面外 → 不停, 朝悬出方向滑离继续掉 (翻倒的滑离近似);
+        # 更下面更宽的层接得住且重心在内 → 停在那; 重心还在面内 (留余量) = 悬不到一半也站得住
+        g5 = S.Game(best=0)
+        g5.press()
+        g5._place(g5.layers[0]["x"] + 1.2)     # L1 晚按 1.2: 留 [-0.3,1.5]
+        g5._place(g5.layers[-1]["z"])          # L2 完美
+        g5._place(g5.layers[-1]["x"] - 0.3)    # L3 早按 0.3: 留 [-0.3,1.2]; 露出 [-0.6,-0.3] 塔背后
+        e5 = g5.pieces[-1]
+        g5._place(g5.layers[-1]["z"])          # L4 完美
+        g5._place(g5.layers[-1]["x"] + 0.9)    # L5 晚按 0.9: 留 [0.6,1.2]; 露出 [1.2,2.1] 重心 1.65
+        f5 = g5.pieces[-1]
+        g5.v = 0.0
+        g5.take_events()
+        for _ in range(40):                    # 0.67s: e5 落两层停底座上; f5 掉到 L1 顶面重心在外 → 翻离
+            g5.step(1 / 60.0)
+        assert e5["rest"] and abs(e5["y"] - 1.5) < 1e-9
+        assert not f5["rest"] and f5["vx"] == S.TIP_V and f5["vy"] < 0.0 and f5["y"] < 2.0
+        for _ in range(200):
+            g5.step(1 / 60.0)
+        assert g5.pieces == [e5] and not g5.falling()      # f5 翻出底座棱掉走
+        g6 = S.Game(best=0)
+        g6.press()
+        g6.v = 0.0
+        g6.layers.append({"x": 0.0, "z": 0.0, "w": 1.2, "d": 1.2})     # L1: 一根 1.2×1.2 的柱子 [-0.6,0.6]²
+
+        def mk6(x, z, w, d):
+            return {"x": x, "y": 2.5, "z": z, "w": w, "d": d, "i": 2, "sg": 1.0,
+                    "rest": False, "vx": 0.0, "vy": 0.0, "vz": 0.0}
+        tp = mk6(0.9, 0.0, 1.2, 0.6)          # x [0.3,1.5] 重心 0.9 > 0.6: 在 L1 上悬空太多
+        keep_p = mk6(0.55, 0.0, 0.6, 0.6)     # x [0.25,0.85] 重心 0.55 ≤ 0.6-0.02: 站得住
+        tipz = mk6(0.0, 0.6, 0.6, 0.6)        # z [0.3,0.9] 重心 0.6 > 0.6-0.02: 朝 +z 翻
+        g6.pieces = [tp, keep_p, tipz]
+        for _ in range(60):
+            g6.step(1 / 60.0)
+        assert keep_p["rest"] and abs(keep_p["y"] - 2.5) < 1e-9 and keep_p["x"] == 0.55
+        assert tp["rest"] and abs(tp["y"] - 1.5) < 1e-9 and 0.9 < tp["x"] < 1.5      # 掉一层滑到底座上停住
+        assert tipz["rest"] and abs(tipz["y"] - 1.5) < 1e-9 and tipz["z"] > 0.65
         # 帧率: 停在塔上的碎块不算在动 (结算后回 10fps), 还在掉的才算
         app.tool = "stack"
         app.st.pieces = [dict(c)]
@@ -5632,7 +5670,7 @@ def test_stack():
     finally:
         dash.App._stack_play = orig_play
     print("stack OK  (geometry/cut/perfect-grow/miss/backdate/debounce/sfx/grid/"
-          "frame/save/render/sprites/back-piece/landing)")
+          "frame/save/render/sprites/back-piece/landing/com-tip)")
 
 
 if __name__ == "__main__":
